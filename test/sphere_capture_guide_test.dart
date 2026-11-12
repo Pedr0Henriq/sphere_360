@@ -1,0 +1,103 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:sphere_360/src/capture/guidance/sphere_capture_guide.dart';
+import 'package:sphere_360/src/orientation/sphere_orientation.dart';
+
+void main() {
+  group('SphereCaptureGuide', () {
+    test('deve criar os 26 alvos iniciais', () {
+      final guide = SphereCaptureGuide.fromHeading(0);
+
+      expect(guide.totalCount, 26);
+      expect(guide.capturedCount, 0);
+      expect(guide.progress, 0);
+      expect(guide.isComplete, false);
+    });
+
+    test('deve registrar uma captura', () {
+      final guide = SphereCaptureGuide.fromHeading(0);
+
+      final target = guide.targets.first;
+
+      guide.markCaptured(target.id);
+
+      expect(guide.capturedCount, 1);
+      expect(guide.isCaptured(target.id), true);
+      expect(guide.progress, closeTo(1 / 26, 0.0001));
+    });
+
+    test('deve restaurar um alvo ao desfazer', () {
+      final guide = SphereCaptureGuide.fromHeading(0);
+
+      final target = guide.targets.first;
+
+      guide.markCaptured(target.id);
+
+      expect(guide.isCaptured(target.id), true);
+
+      guide.unmarkCaptured(target.id);
+
+      expect(guide.isCaptured(target.id), false);
+      expect(guide.capturedCount, 0);
+    });
+
+    test('deve concluir após capturar todos os alvos', () {
+      final guide = SphereCaptureGuide.fromHeading(0);
+
+      for (final target in guide.targets) {
+        guide.markCaptured(target.id);
+      }
+
+      expect(guide.isComplete, true);
+      expect(guide.progress, 1);
+    });
+
+    test(
+      'preserva orientações de um plano e rejeita roll fora da tolerância',
+      () {
+        const targetOrientation = SphereOrientation(
+          w: 1,
+          x: 0,
+          y: 0,
+          z: 0,
+          timestampNanos: 0,
+        );
+        final guide = SphereCaptureGuide.fromTargets([
+          const SphereCaptureTarget(
+            id: 'optimized_000',
+            heading: 0,
+            elevation: -90,
+            orientation: targetOrientation,
+            rollToleranceDegrees: 10,
+          ),
+        ]);
+
+        const rolled = SphereOrientation(
+          w: 0.9659258263,
+          x: 0,
+          y: 0,
+          z: 0.2588190451,
+          timestampNanos: 1,
+        );
+        final match = guide.nearest(
+          SphereCameraDirection.fromOrientation(rolled),
+          orientation: rolled,
+        );
+
+        expect(match, isNotNull);
+        expect(match!.errorDegrees, closeTo(0, 0.001));
+        expect(match.rollErrorDegrees, closeTo(30, 0.001));
+        expect(match.isAligned, isFalse);
+      },
+    );
+
+    test('rejeita IDs duplicados em planos adaptados', () {
+      expect(
+        () => SphereCaptureGuide.fromTargets(const [
+          SphereCaptureTarget(id: 'same', heading: 0, elevation: 0),
+          SphereCaptureTarget(id: 'same', heading: 90, elevation: 0),
+        ]),
+        throwsArgumentError,
+      );
+    });
+  });
+}
