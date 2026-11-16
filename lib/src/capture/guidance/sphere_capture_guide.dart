@@ -136,6 +136,52 @@ class SphereCaptureGuide {
     return SphereCaptureGuide._(targets);
   }
 
+  /// Experimental portrait plan for a wide lens.
+  ///
+  /// The plan keeps roll at the device's normal portrait reference and only
+  /// rotates the horizontal reference by [initialHeading]. At the poles the
+  /// heading is intentionally irrelevant.
+  factory SphereCaptureGuide.fromStructured16({
+    required double initialHeading,
+  }) {
+    final targets = <SphereCaptureTarget>[];
+
+    void addRing({
+      required String name,
+      required double elevation,
+      required int count,
+      double offset = 0,
+    }) {
+      for (var index = 0; index < count; index++) {
+        targets.add(
+          SphereCaptureTarget(
+            id: 'structured16_${name}_$index',
+            heading: (initialHeading + index * 360 / count + offset) % 360,
+            elevation: elevation,
+          ),
+        );
+      }
+    }
+
+    addRing(name: 'upper', elevation: 45, count: 4);
+    addRing(name: 'horizon', elevation: 0, count: 6);
+    addRing(name: 'lower', elevation: -45, count: 4);
+    targets.addAll([
+      SphereCaptureTarget(
+        id: 'structured16_zenith',
+        heading: initialHeading,
+        elevation: 90,
+      ),
+      SphereCaptureTarget(
+        id: 'structured16_nadir',
+        heading: initialHeading,
+        elevation: -90,
+      ),
+    ]);
+
+    return SphereCaptureGuide._(targets);
+  }
+
   factory SphereCaptureGuide.fromCameraFov({
     required double initialHeading,
     required double horizontalFov,

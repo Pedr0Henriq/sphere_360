@@ -8,6 +8,7 @@ import '../../camera/backends/sphere_camera_backend.dart';
 import '../../orientation/sphere_orientation.dart';
 import '../../orientation/sphere_orientation_service.dart';
 import '../guidance/sphere_capture_guide.dart';
+import '../coverage/sphere_capture_coverage_report.dart';
 import 'widgets/sphere_coverage_panel.dart';
 import '../../camera/models/camera_optics.dart';
 
@@ -43,14 +44,22 @@ class SphereCaptureScreen extends StatefulWidget {
 }
 
 class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
+  static const _structured16Requested = bool.fromEnvironment(
+    'SPHERE_STRUCTURED_16',
+    defaultValue: false,
+  );
+
   SphereCameraBackend? _cameraBackend;
 
-  final String _sessionId = DateTime.now().microsecondsSinceEpoch.toString();
+  final String _sessionId = SphereSessionStore.generateSessionId();
+  final DateTime _sessionCreatedAt = DateTime.now();
   StreamSubscription<SphereOrientation>? _orientationSubscription;
 
   SphereOrientation? _orientation;
   SphereCaptureGuide? _guide;
   CameraOptics? _cameraOptics;
+  double? _captureHorizontalFov;
+  double? _captureVerticalFov;
   String? _orientationError;
   SphereCaptureTarget? _activeTarget;
 
@@ -74,6 +83,8 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
 
   bool _isLoading = true;
   bool _isCapturing = false;
+  bool _isFinishing = false;
+  bool _usingStructured16 = false;
 
   String? _error;
 
@@ -481,20 +492,44 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
     final verticalFov = swapsFovAxes
         ? optics.estimatedHorizontalFovDeg!
         : optics.estimatedVerticalFovDeg!;
+    _captureHorizontalFov = horizontalFov;
+    _captureVerticalFov = verticalFov;
 
     final direction = SphereCameraDirection.fromOrientation(orientation);
-    final guide = SphereCaptureGuide.fromCameraFov(
-      initialHeading: direction.heading,
-      horizontalFov: horizontalFov,
-      verticalFov: verticalFov,
-      desiredOverlap: 0.45,
-    );
+    final structured16 =
+        kDebugMode &&
+        _structured16Requested &&
+        widget.cameraOption?.backend == SphereCameraBackendKind.camera2 &&
+        widget.cameraOption?.label == 'Ultrawide' &&
+        horizontalFov >= 70 &&
+        horizontalFov <= 110 &&
+        verticalFov >= 70 &&
+        verticalFov <= 125;
+
+    final guide = structured16
+        ? SphereCaptureGuide.fromStructured16(initialHeading: direction.heading)
+        : SphereCaptureGuide.fromCameraFov(
+            initialHeading: direction.heading,
+            horizontalFov: horizontalFov,
+            verticalFov: verticalFov,
+            desiredOverlap: 0.45,
+          );
+
+    if (kDebugMode && _structured16Requested) {
+      debugPrint(
+        structured16
+            ? '[Sphere360] Experimento estruturado de 16 fotos ativado.'
+            : '[Sphere360] Experimento de 16 fotos ignorado: '
+                  'lente incompatível ou FOV indisponível.',
+      );
+    }
 
     setState(() {
       _guide = guide;
       _activeTarget = guide
           .nearest(direction, orientation: orientation)
           ?.target;
+      _usingStructured16 = structured16;
 
       _alignedSinceNanos = null;
       _nextAllowedCaptureAtNanos = 0;
@@ -840,12 +875,113 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
     }
   }
 
-  void _completeCapture() {
-    if (_frames.isEmpty || _isCapturing) return;
+  Future<void> _completeCapture() async {
+    if (_frames.isEmpty || _isCapturing || _isFinishing) return;
 
-    final session = SphereCaptureSession(id: _sessionId, frames: _frames);
+    setState(() => _isFinishing = true);
+    final session = SphereCaptureSession(
+      id: _sessionId,
+      frames: _frames,
+      createdAt: _sessionCreatedAt,
+      horizontalFov: _captureHorizontalFov,
+      verticalFov: _captureVerticalFov,
+      sensorOrientation: _cameraOptics?.sensorOrientationDeg,
+      cameraId: _cameraBackend?.cameraId,
+    );
 
-    widget.onCompleted(session);
+    try {
+      await const SphereSessionStore().saveSession(session);
+      _debugStructured16Report();
+      if (!mounted) return;
+      widget.onCompleted(session);
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _isFinishing = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Não foi possível salvar a sessão: $error')),
+      );
+    }
+  }
+
+  void _cancelCapture() {
+    // Mesmo ao sair pelo cancelar, uma sessão experimental já iniciada deve
+    // deixar o diagnóstico disponível em debug. O cancelamento continua sem
+    // criar uma nova sessão persistida.
+    _debugStructured16Report();
+    widget.onCancelled();
+  }
+
+  void _debugStructured16Report() {
+    if (!kDebugMode || !_usingStructured16) return;
+
+    final optics = _cameraOptics;
+    final guide = _guide;
+    if (guide == null) {
+      debugPrint(
+        '[Sphere360][Coverage] Relatório indisponível: guia não inicializado.',
+      );
+      return;
+    }
+    if (optics == null) {
+      debugPrint(
+        '[Sphere360][Coverage] Relatório indisponível: óptica não carregada.',
+      );
+      return;
+    }
+
+    final horizontalFov = _captureHorizontalFov;
+    final verticalFov = _captureVerticalFov;
+    if (horizontalFov == null || verticalFov == null) {
+      debugPrint(
+        '[Sphere360][Coverage] Relatório indisponível: FOV não informado.',
+      );
+      return;
+    }
+
+    try {
+      final report = SphereCaptureCoverageReport.calculate(
+        guide: guide,
+        frames: _frames,
+        horizontalFov: horizontalFov,
+        verticalFov: verticalFov,
+      );
+      debugPrint(
+        '[Sphere360][Coverage] Fotos: '
+        '${report.capturedPhotoCount}/${report.plannedPhotoCount}',
+      );
+      debugPrint(
+        '[Sphere360][Coverage] FOV utilizado: '
+        '${report.horizontalFov.toStringAsFixed(2)}° x '
+        '${report.verticalFov.toStringAsFixed(2)}°',
+      );
+      debugPrint(
+        '[Sphere360][Coverage] Cobertura planejada: '
+        '${report.plannedCoveragePercent.toStringAsFixed(2)}%',
+      );
+      debugPrint(
+        '[Sphere360][Coverage] Cobertura estimada: '
+        '${report.coveragePercent.toStringAsFixed(2)}%',
+      );
+      debugPrint(
+        '[Sphere360][Coverage] Sobreposição estimada: '
+        '${report.overlapPercent.toStringAsFixed(2)}%',
+      );
+      debugPrint(
+        '[Sphere360][Coverage] Região descoberta: '
+        '${report.uncoveredPercent.toStringAsFixed(2)}%',
+      );
+      debugPrint(
+        '[Sphere360][Coverage] Componentes conectados: '
+        '${report.connectedComponents}',
+      );
+      debugPrint(
+        '[Sphere360][Coverage] Fotografias isoladas: '
+        '${report.isolatedPhotos}',
+      );
+    } catch (error, stackTrace) {
+      debugPrint('[Sphere360][Coverage] Erro ao gerar relatório: $error');
+      debugPrintStack(stackTrace: stackTrace);
+    }
   }
 
   @override
@@ -864,15 +1000,12 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
         title: const Text('Captura 360°'),
         leading: IconButton(
           icon: const Icon(Icons.close),
-          onPressed: widget.onCancelled,
+          onPressed: _cancelCapture,
         ),
         actions: [
           TextButton(
             onPressed:
-                _isCapturing ||
-                    _isReverting ||
-                    _frames.isEmpty ||
-                    (_guide != null && !_guide!.isComplete)
+                _isCapturing || _isReverting || _isFinishing || _frames.isEmpty
                 ? null
                 : _completeCapture,
             child: const Text('Finalizar'),

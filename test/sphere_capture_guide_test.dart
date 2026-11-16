@@ -99,5 +99,50 @@ void main() {
         throwsArgumentError,
       );
     });
+
+    test(
+      'cria exatamente os 16 alvos estruturados e aplica referência inicial',
+      () {
+        final guide = SphereCaptureGuide.fromStructured16(initialHeading: 30);
+
+        expect(guide.totalCount, 16);
+        expect(guide.targets.map((target) => target.id).toSet().length, 16);
+        expect(
+          guide.targets.where((target) => target.elevation == 45).length,
+          4,
+        );
+        expect(
+          guide.targets.where((target) => target.elevation == 0).length,
+          6,
+        );
+        expect(
+          guide.targets.where((target) => target.elevation == -45).length,
+          4,
+        );
+        expect(
+          guide.targets.where((target) => target.elevation.abs() == 90).length,
+          2,
+        );
+        expect(guide.targets.first.heading, closeTo(30, 0.0001));
+        expect(
+          guide.targets
+              .where((target) => target.elevation == 0)
+              .map((target) => target.heading)
+              .toList(),
+          [30, 90, 150, 210, 270, 330],
+        );
+      },
+    );
+
+    test('conclui o plano estruturado após 16 capturas', () {
+      final guide = SphereCaptureGuide.fromStructured16(initialHeading: 0);
+
+      for (final target in guide.targets) {
+        guide.markCaptured(target.id);
+      }
+
+      expect(guide.isComplete, isTrue);
+      expect(guide.capturedCount, 16);
+    });
   });
 }

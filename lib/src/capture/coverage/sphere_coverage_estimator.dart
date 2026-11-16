@@ -59,6 +59,26 @@ class SphereCoverageReport {
   double get uncoveredPercent => uncoveredFraction * 100;
 }
 
+/// Solid angle of a rectangular pinhole camera.
+///
+/// FOV values are expressed in degrees. The formula uses the exact spherical
+/// rectangle expression rather than multiplying the two angular spans.
+double rectangularPinholeSolidAngleSteradians({
+  required double horizontalFov,
+  required double verticalFov,
+}) {
+  if (horizontalFov <= 0 || horizontalFov >= 180) {
+    throw ArgumentError.value(horizontalFov, 'horizontalFov');
+  }
+  if (verticalFov <= 0 || verticalFov >= 180) {
+    throw ArgumentError.value(verticalFov, 'verticalFov');
+  }
+
+  final horizontal = horizontalFov * math.pi / 360;
+  final vertical = verticalFov * math.pi / 360;
+  return 4 * math.asin(math.sin(horizontal) * math.sin(vertical));
+}
+
 /// Estimates spherical coverage using equal-area Fibonacci samples.
 ///
 /// The model is a rectangular pinhole camera. FOV values are supplied by the

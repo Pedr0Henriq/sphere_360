@@ -28,9 +28,20 @@ class SphereCapturedFrame {
 class SphereCaptureSession {
   final String id;
   final List<SphereCapturedFrame> frames;
+  final DateTime createdAt;
+  final double? horizontalFov;
+  final double? verticalFov;
+  final int? sensorOrientation;
+  final String? cameraId;
 
   SphereCaptureSession({
     required this.id,
     required List<SphereCapturedFrame> frames,
-  }) : frames = List.unmodifiable(frames);
+    DateTime? createdAt,
+    this.horizontalFov,
+    this.verticalFov,
+    this.sensorOrientation,
+    this.cameraId,
+  }) : frames = List.unmodifiable(frames),
+       createdAt = createdAt ?? DateTime.now();
 }

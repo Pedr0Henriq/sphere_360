@@ -75,7 +75,7 @@ void main() {
     final options = await service.discover();
 
     expect(options.map((option) => option.label), ['Principal', 'Ultrawide']);
-    expect(options.map((option) => option.id), ['0', '3']);
+    expect(options.map((option) => option.id), ['0', '4']);
     expect(probes, 2);
   });
 

@@ -141,6 +141,20 @@ class SphereCaptureOptimizer {
   double get effectiveMinimumPairOverlap =>
       minimumPairOverlap ?? desiredOverlap;
 
+  /// Exposes the existing camera-direction convention to offline experiments
+  /// without changing the optimizer's candidate generation.
+  static SphereOrientation orientationForDirection({
+    required double heading,
+    required double elevation,
+    double roll = 0,
+  }) {
+    return _orientationForDirection(
+      heading: heading,
+      elevation: elevation,
+      roll: roll,
+    );
+  }
+
   SphereCapturePlan optimize({
     required int maximumPhotographs,
     double initialHeading = 0,

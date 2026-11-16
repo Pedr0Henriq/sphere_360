@@ -13,5 +13,6 @@ export 'src/camera/services/sphere_camera_discovery.dart';
 export 'src/camera/presentation/widgets/camera2_preview.dart';
 export 'src/camera/services/camera2_service.dart';
 export 'src/capture/coverage/sphere_coverage_estimator.dart';
+export 'src/capture/coverage/sphere_capture_coverage_report.dart';
 export 'src/capture/optimization/sphere_capture_optimizer.dart';
 export 'src/capture/optimization/sphere_capture_plan_adapter.dart';

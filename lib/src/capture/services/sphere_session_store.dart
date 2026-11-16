@@ -1,25 +1,154 @@
 import 'dart:io';
+import 'dart:convert';
+import 'dart:math';
 
 import 'package:path_provider/path_provider.dart';
 
+import '../../orientation/sphere_orientation.dart';
+import '../models/sphere_capture_session.dart';
 import '../models/sphere_stored_session.dart';
 
 /// Persiste e consulta as fotografias capturadas pelo plugin.
 class SphereSessionStore {
-  const SphereSessionStore();
+  const SphereSessionStore({
+    this.documentsDirectoryProvider,
+    this.temporaryDirectoryProvider,
+  });
+
+  final Future<Directory> Function()? documentsDirectoryProvider;
+  final Future<Directory> Function()? temporaryDirectoryProvider;
+
+  static final Random _random = Random.secure();
+
+  /// IDs não dependem apenas do relógio, evitando colisões em sessões
+  /// iniciadas em sequência ou em dispositivos com baixa resolução temporal.
+  static String generateSessionId() {
+    final timestamp = DateTime.now().microsecondsSinceEpoch;
+    final suffix = _random.nextInt(1 << 32).toRadixString(36);
+    return '${timestamp}_$suffix';
+  }
 
   Future<Directory> sessionsDirectory() async {
-    final documents = await getApplicationDocumentsDirectory();
+    final documents =
+        await (documentsDirectoryProvider?.call() ??
+            getApplicationDocumentsDirectory());
     final directory = Directory('${documents.path}/sphere_360/sessions');
     await directory.create(recursive: true);
     return directory;
   }
 
   Future<Directory> sessionDirectory(String sessionId) async {
+    if (sessionId.trim().isEmpty ||
+        sessionId.contains('/') ||
+        sessionId.contains('\\')) {
+      throw ArgumentError.value(
+        sessionId,
+        'sessionId',
+        'identificador inválido',
+      );
+    }
     final sessions = await sessionsDirectory();
     final directory = Directory('${sessions.path}/$sessionId');
     await directory.create(recursive: true);
     return directory;
+  }
+
+  Future<void> saveSession(SphereCaptureSession session) async {
+    final directory = await sessionDirectory(session.id);
+    final manifest = File('${directory.path}/session.json');
+    final data = {
+      'id': session.id,
+      'createdAt': session.createdAt.toUtc().toIso8601String(),
+      'horizontalFov': session.horizontalFov,
+      'verticalFov': session.verticalFov,
+      'sensorOrientation': session.sensorOrientation,
+      'cameraId': session.cameraId,
+      'frames': [
+        for (final frame in session.frames)
+          {
+            'path': frame.path,
+            'capturedAt': frame.capturedAt.toUtc().toIso8601String(),
+            'targetId': frame.targetId,
+            'cameraId': frame.cameraId,
+            'imageWidth': frame.imageWidth,
+            'imageHeight': frame.imageHeight,
+            'sensorTimestamp': frame.sensorTimestamp,
+            'sensorTimestampSource': frame.sensorTimestampSource,
+            'orientation': frame.orientation == null
+                ? null
+                : {
+                    'w': frame.orientation!.w,
+                    'x': frame.orientation!.x,
+                    'y': frame.orientation!.y,
+                    'z': frame.orientation!.z,
+                    'timestampNanos': frame.orientation!.timestampNanos,
+                  },
+          },
+      ],
+    };
+    await manifest.writeAsString(jsonEncode(data), flush: true);
+  }
+
+  Future<SphereCaptureSession?> loadSession(String sessionId) async {
+    final directory = await sessionDirectory(sessionId);
+    final manifest = File('${directory.path}/session.json');
+    if (!await manifest.exists()) return null;
+
+    final decoded = jsonDecode(await manifest.readAsString());
+    if (decoded is! Map) return null;
+    final rawFrames = decoded['frames'];
+    if (rawFrames is! List) return null;
+
+    final frames = <SphereCapturedFrame>[];
+    for (final raw in rawFrames) {
+      if (raw is! Map ||
+          raw['path'] is! String ||
+          raw['capturedAt'] is! String) {
+        continue;
+      }
+      final rawOrientation = raw['orientation'];
+      final orientation =
+          rawOrientation is Map &&
+              rawOrientation['w'] is num &&
+              rawOrientation['x'] is num &&
+              rawOrientation['y'] is num &&
+              rawOrientation['z'] is num &&
+              rawOrientation['timestampNanos'] is num
+          ? SphereOrientation(
+              w: (rawOrientation['w'] as num).toDouble(),
+              x: (rawOrientation['x'] as num).toDouble(),
+              y: (rawOrientation['y'] as num).toDouble(),
+              z: (rawOrientation['z'] as num).toDouble(),
+              timestampNanos: (rawOrientation['timestampNanos'] as num).toInt(),
+            )
+          : null;
+      frames.add(
+        SphereCapturedFrame(
+          path: raw['path'] as String,
+          capturedAt: DateTime.parse(raw['capturedAt'] as String),
+          targetId: raw['targetId'] as String?,
+          orientation: orientation,
+          cameraId: raw['cameraId'] as String?,
+          imageWidth: (raw['imageWidth'] as num?)?.toInt(),
+          imageHeight: (raw['imageHeight'] as num?)?.toInt(),
+          sensorTimestamp: (raw['sensorTimestamp'] as num?)?.toInt(),
+          sensorTimestampSource: (raw['sensorTimestampSource'] as num?)
+              ?.toInt(),
+        ),
+      );
+    }
+
+    return SphereCaptureSession(
+      id: decoded['id'] as String? ?? sessionId,
+      frames: frames,
+      createdAt:
+          DateTime.tryParse(decoded['createdAt'] as String? ?? '') ??
+          DateTime.now(),
+      horizontalFov: (decoded['horizontalFov'] as num?)?.toDouble(),
+      verticalFov: (decoded['verticalFov'] as num?)?.toDouble(),
+      sensorOrientation: (decoded['sensorOrientation'] as num?)?.toInt(),
+      cameraId: decoded['cameraId'] as String?,
+    );
   }
 
   Future<List<SphereStoredSession>> listSessions() async {
@@ -29,9 +158,10 @@ class SphereSessionStore {
     for (final sessions in await _knownSessionDirectories()) {
       final entries = await sessions.list().toList();
       for (final entry in entries.whereType<Directory>()) {
-        final id = entry.uri.pathSegments.isEmpty
-            ? entry.path
-            : entry.uri.pathSegments.last;
+        final pathSegments = entry.uri.pathSegments
+            .where((segment) => segment.isNotEmpty)
+            .toList(growable: false);
+        final id = pathSegments.isEmpty ? entry.path : pathSegments.last;
         if (seenIds.contains(id)) continue;
 
         final files = await entry.list().toList();
@@ -47,11 +177,13 @@ class SphereSessionStore {
         seenIds.add(id);
 
         final modifiedAt = await _latestModification(files, entry);
+        final createdAt = await _readCreatedAt(entry);
         result.add(
           SphereStoredSession(
             id: id,
             framePaths: List.unmodifiable(frames),
             modifiedAt: modifiedAt,
+            createdAt: createdAt,
           ),
         );
       }
@@ -63,13 +195,28 @@ class SphereSessionStore {
 
   Future<List<Directory>> _knownSessionDirectories() async {
     final documents = await sessionsDirectory();
-    final temporary = await getTemporaryDirectory();
+    final temporary =
+        await (temporaryDirectoryProvider?.call() ?? getTemporaryDirectory());
     final legacy = Directory('${temporary.path}/sphere_360/sessions');
     final directories = <Directory>[documents];
     if (await legacy.exists() && legacy.path != documents.path) {
       directories.add(legacy);
     }
     return directories;
+  }
+
+  Future<DateTime?> _readCreatedAt(Directory directory) async {
+    final manifest = File('${directory.path}/session.json');
+    if (!await manifest.exists()) return null;
+    try {
+      final data = jsonDecode(await manifest.readAsString());
+      final value = data is Map ? data['createdAt'] : null;
+      return value is String ? DateTime.tryParse(value) : null;
+    } catch (_) {
+      // JPEGs antigos continuam recuperáveis mesmo se o manifesto estiver
+      // ausente ou corrompido.
+      return null;
+    }
   }
 
   Future<DateTime> _latestModification(
