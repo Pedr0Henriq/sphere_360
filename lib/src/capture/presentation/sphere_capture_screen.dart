@@ -574,7 +574,7 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
         verticalFovDegrees: verticalFov,
         targetOverlap: 0.25,
         sampleCount: 256,
-        maximumPhotographs: 20,
+        maximumPhotographs: 64,
         maximumCandidates: 350,
       ),
     );
@@ -603,7 +603,6 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
             horizontalFov: horizontalFov,
             verticalFov: verticalFov,
             desiredOverlap: 0.35,
-            maximumTargets: 20,
           )
         : SphereCaptureGuide.fromTargets(
             SphereCapturePlanAdapter.toSphericalTargets(
@@ -629,7 +628,7 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
       _activeTarget = guide
           .nearest(direction, orientation: orientation)
           ?.target;
-      _capturePlanId = plan?.id ?? 'fov_max20';
+      _capturePlanId = plan?.id ?? 'fov';
       _isPlanning = false;
       _alignedSinceNanos = null;
       _captureReadiness = SphereCaptureReadiness.misaligned;
