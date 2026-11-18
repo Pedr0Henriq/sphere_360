@@ -5,6 +5,7 @@ class SphereOrientation {
   final double z;
 
   final int timestampNanos;
+  final double? angularVelocityDegreesPerSecond;
 
   const SphereOrientation({
     required this.w,
@@ -12,6 +13,7 @@ class SphereOrientation {
     required this.y,
     required this.z,
     required this.timestampNanos,
+    this.angularVelocityDegreesPerSecond,
   });
 
   factory SphereOrientation.fromEvent(Object? event) {
@@ -23,6 +25,8 @@ class SphereOrientation {
       y: (map['y'] as num).toDouble(),
       z: (map['z'] as num).toDouble(),
       timestampNanos: (map['timestampNanos'] as num).toInt(),
+      angularVelocityDegreesPerSecond:
+          (map['angularVelocityDegreesPerSecond'] as num?)?.toDouble(),
     );
   }
 }

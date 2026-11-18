@@ -69,6 +69,20 @@ void main() {
     expect(ids, hasLength(3));
   });
 
+  test('saídas BLEND e MAX não são contadas como frames da galeria', () async {
+    final sessionStore = store();
+    final directory = await sessionStore.sessionDirectory('derived_outputs');
+    await File('${directory.path}/frame_1.jpg').writeAsBytes(const [1]);
+    await File('${directory.path}/panorama.jpg').writeAsBytes(const [1]);
+    await File('${directory.path}/panorama_blend.jpg').writeAsBytes(const [1]);
+    await File('${directory.path}/panorama_max.jpg').writeAsBytes(const [1]);
+
+    final sessions = await sessionStore.listSessions();
+
+    expect(sessions.single.frameCount, 1);
+    expect(sessions.single.panoramaPath, endsWith('/panorama.jpg'));
+  });
+
   test('uma sessão não sobrescreve a outra após recriar o serviço', () async {
     final firstStore = store();
     await createSession(firstStore, 'session_a');
@@ -116,6 +130,7 @@ void main() {
         verticalFov: 95.51,
         sensorOrientation: 90,
         cameraId: '3',
+        capturePlanId: 'compact13',
         frames: [
           SphereCapturedFrame(
             path: path,
@@ -139,5 +154,6 @@ void main() {
     expect(loaded.verticalFov, 95.51);
     expect(loaded.frames.single.orientation!.w, 1);
     expect(loaded.frames.single.orientation!.timestampNanos, 123);
+    expect(loaded.capturePlanId, 'compact13');
   });
 }

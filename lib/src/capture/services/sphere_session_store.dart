@@ -5,6 +5,7 @@ import 'dart:math';
 import 'package:path_provider/path_provider.dart';
 
 import '../../orientation/sphere_orientation.dart';
+import '../../camera/models/sphere_camera_calibration.dart';
 import '../models/sphere_capture_session.dart';
 import '../models/sphere_stored_session.dart';
 
@@ -53,6 +54,10 @@ class SphereSessionStore {
     return directory;
   }
 
+  Future<String> sessionDirectoryPath(String sessionId) async {
+    return (await sessionDirectory(sessionId)).path;
+  }
+
   Future<void> saveSession(SphereCaptureSession session) async {
     final directory = await sessionDirectory(session.id);
     final manifest = File('${directory.path}/session.json');
@@ -63,6 +68,8 @@ class SphereSessionStore {
       'verticalFov': session.verticalFov,
       'sensorOrientation': session.sensorOrientation,
       'cameraId': session.cameraId,
+      'capturePlanId': session.capturePlanId,
+      'cameraCalibration': session.cameraCalibration?.toJson(),
       'frames': [
         for (final frame in session.frames)
           {
@@ -74,6 +81,12 @@ class SphereSessionStore {
             'imageHeight': frame.imageHeight,
             'sensorTimestamp': frame.sensorTimestamp,
             'sensorTimestampSource': frame.sensorTimestampSource,
+            'effectiveDistortionCorrectionMode':
+                frame.effectiveDistortionCorrectionMode,
+            'orientationTimestampNanos': frame.orientationTimestampNanos,
+            'orientationDeltaNanos': frame.orientationDeltaNanos,
+            'orientationSyncMethod': frame.orientationSyncMethod,
+            'orientationSyncReliable': frame.orientationSyncReliable,
             'orientation': frame.orientation == null
                 ? null
                 : {
@@ -87,6 +100,18 @@ class SphereSessionStore {
       ],
     };
     await manifest.writeAsString(jsonEncode(data), flush: true);
+  }
+
+  Future<void> saveCalibrationReport(
+    String sessionId,
+    SphereCameraCalibration calibration,
+  ) async {
+    final directory = await sessionDirectory(sessionId);
+    final report = File('${directory.path}/camera_calibration_report.json');
+    await report.writeAsString(
+      const JsonEncoder.withIndent('  ').convert(calibration.toJson()),
+      flush: true,
+    );
   }
 
   Future<SphereCaptureSession?> loadSession(String sessionId) async {
@@ -134,6 +159,14 @@ class SphereSessionStore {
           sensorTimestamp: (raw['sensorTimestamp'] as num?)?.toInt(),
           sensorTimestampSource: (raw['sensorTimestampSource'] as num?)
               ?.toInt(),
+          effectiveDistortionCorrectionMode:
+              (raw['effectiveDistortionCorrectionMode'] as num?)?.toInt(),
+          orientationTimestampNanos:
+              (raw['orientationTimestampNanos'] as num?)?.toInt(),
+          orientationDeltaNanos: (raw['orientationDeltaNanos'] as num?)
+              ?.toInt(),
+          orientationSyncMethod: raw['orientationSyncMethod'] as String?,
+          orientationSyncReliable: raw['orientationSyncReliable'] as bool?,
         ),
       );
     }
@@ -148,6 +181,12 @@ class SphereSessionStore {
       verticalFov: (decoded['verticalFov'] as num?)?.toDouble(),
       sensorOrientation: (decoded['sensorOrientation'] as num?)?.toInt(),
       cameraId: decoded['cameraId'] as String?,
+      capturePlanId: decoded['capturePlanId'] as String?,
+      cameraCalibration: decoded['cameraCalibration'] is Map
+          ? SphereCameraCalibration.fromJson(
+              Map<String, dynamic>.from(decoded['cameraCalibration'] as Map),
+            )
+          : null,
     );
   }
 
@@ -165,10 +204,22 @@ class SphereSessionStore {
         if (seenIds.contains(id)) continue;
 
         final files = await entry.list().toList();
+        const generatedJpegNames = {
+          'panorama.jpg',
+          'panorama_blend.jpg',
+          'panorama_max.jpg',
+        };
+        final panorama = File('${entry.path}/panorama.jpg');
         final frames =
             files
                 .whereType<File>()
                 .where((file) => file.path.toLowerCase().endsWith('.jpg'))
+                .where(
+                  (file) =>
+                      !generatedJpegNames.contains(
+                        file.uri.pathSegments.last.toLowerCase(),
+                      ),
+                )
                 .map((file) => file.path)
                 .toList()
               ..sort();
@@ -178,12 +229,15 @@ class SphereSessionStore {
 
         final modifiedAt = await _latestModification(files, entry);
         final createdAt = await _readCreatedAt(entry);
+        final capturePlanId = await _readCapturePlanId(entry);
         result.add(
           SphereStoredSession(
             id: id,
             framePaths: List.unmodifiable(frames),
             modifiedAt: modifiedAt,
             createdAt: createdAt,
+            panoramaPath: await panorama.exists() ? panorama.path : null,
+            capturePlanId: capturePlanId,
           ),
         );
       }
@@ -215,6 +269,18 @@ class SphereSessionStore {
     } catch (_) {
       // JPEGs antigos continuam recuperáveis mesmo se o manifesto estiver
       // ausente ou corrompido.
+      return null;
+    }
+  }
+
+  Future<String?> _readCapturePlanId(Directory directory) async {
+    final manifest = File('${directory.path}/session.json');
+    if (!await manifest.exists()) return null;
+    try {
+      final data = jsonDecode(await manifest.readAsString());
+      final value = data is Map ? data['capturePlanId'] : null;
+      return value is String && value.isNotEmpty ? value : null;
+    } catch (_) {
       return null;
     }
   }

@@ -17,21 +17,19 @@ class Sphere360Plugin :
 
     private lateinit var cameraOpticsReader: CameraOpticsReader
 
-    private lateinit var camera2StillProbe: Camera2StillProbe
-
     private lateinit var camera2Controller: Camera2Controller
+
+    private lateinit var panoramaGenerator: SpherePanoramaGenerator
 
     override fun onAttachedToEngine(
         binding: FlutterPlugin.FlutterPluginBinding
     ) {
-        camera2StillProbe = Camera2StillProbe(
-            binding.applicationContext
-        )
-
         camera2Controller = Camera2Controller(
             binding.applicationContext,
             binding.textureRegistry
         )
+
+        panoramaGenerator = SpherePanoramaGenerator()
 
         // Comunicação de chamadas pontuais.
         methodChannel = MethodChannel(
@@ -132,25 +130,19 @@ class Sphere360Plugin :
                 camera2Controller.stop(result)
             }
 
-            // Mantido enquanto a captura Camera2 da ultrawide não foi
-            // integrada ao fluxo guiado principal.
-            "captureUltraWideProbe" -> {
-                val cameraId = call.argument<String>("cameraId")
-
-                if (cameraId.isNullOrBlank()) {
+            "generatePanorama" -> {
+                val sessionDirectory = call.argument<String>("sessionDirectory")
+                if (sessionDirectory.isNullOrBlank()) {
                     result.error(
-                        "INVALID_CAMERA",
-                        "ID da câmera não informado.",
+                        "INVALID_SESSION_DIRECTORY",
+                        "Diretório da sessão não informado.",
                         null
                     )
                     return
                 }
-
-                camera2StillProbe.capture(
-                    cameraId,
-                    result
-                )
+                panoramaGenerator.generate(sessionDirectory, result)
             }
+
             else -> {
                 result.notImplemented()
             }
@@ -165,6 +157,8 @@ class Sphere360Plugin :
         rotationHandler.dispose()
 
         camera2Controller.dispose()
+
+        panoramaGenerator.dispose()
 
         methodChannel.setMethodCallHandler(null)
 

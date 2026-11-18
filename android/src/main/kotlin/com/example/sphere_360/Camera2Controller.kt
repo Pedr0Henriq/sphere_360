@@ -184,6 +184,10 @@ internal class Camera2Controller(
                             pending.sensorTimestamp = captureResult.get(
                                 CaptureResult.SENSOR_TIMESTAMP
                             )
+                            pending.effectiveDistortionCorrectionMode =
+                                captureResult.get(
+                                    CaptureResult.DISTORTION_CORRECTION_MODE
+                                )
                             pending.captureCompleted = true
                             resumePreview()
                             completePendingCaptureIfReady()
@@ -621,7 +625,9 @@ internal class Camera2Controller(
                     "path" to file.absolutePath,
                     "width" to pending.width,
                     "height" to pending.height,
-                    "sensorTimestamp" to pending.sensorTimestamp
+                    "sensorTimestamp" to pending.sensorTimestamp,
+                    "effectiveDistortionCorrectionMode" to
+                        pending.effectiveDistortionCorrectionMode
                 )
             )
         } catch (error: Exception) {
@@ -720,6 +726,7 @@ internal class Camera2Controller(
         var width: Int? = null
         var height: Int? = null
         var sensorTimestamp: Long? = null
+        var effectiveDistortionCorrectionMode: Int? = null
         var captureCompleted = false
     }
 

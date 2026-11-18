@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import '../../orientation/sphere_orientation.dart';
 import '../guidance/sphere_capture_guide.dart';
 import 'sphere_capture_optimizer.dart';
+import '../planning/spherical_capture_planner.dart';
 
 /// Adapta um plano calculado em um referencial horizontal arbitrário para a
 /// direção para a qual o aparelho estava apontado ao iniciar a captura.
@@ -28,6 +29,39 @@ class SphereCapturePlanAdapter {
           yaw,
           headingDelta,
           rollToleranceDegrees,
+        ),
+    ]);
+  }
+
+  static List<SphereCaptureTarget> toSphericalTargets(
+    SphericalCapturePlan plan, {
+    required SphereOrientation referenceOrientation,
+    double rollToleranceDegrees = 12.0,
+  }) {
+    final reference = SphereCameraDirection.fromOrientation(
+      referenceOrientation,
+    );
+    final headingDelta = reference.heading;
+    final canonicalReference = SphereCaptureOptimizer.orientationForDirection(
+      heading: reference.heading,
+      elevation: reference.elevation,
+    );
+
+    return List.unmodifiable([
+      for (final target in plan.targets)
+        SphereCaptureTarget(
+          id: target.id,
+          sourcePlanId: target.id,
+          heading: _normalizeHeading(target.heading + headingDelta),
+          elevation: target.elevation,
+          orientation: _multiply(
+            _multiply(
+              referenceOrientation,
+              _inverse(canonicalReference),
+            ),
+            target.orientation,
+          ),
+          rollToleranceDegrees: rollToleranceDegrees,
         ),
     ]);
   }
@@ -72,6 +106,16 @@ class SphereCapturePlanAdapter {
       y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
       z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
       timestampNanos: b.timestampNanos,
+    );
+  }
+
+  static SphereOrientation _inverse(SphereOrientation value) {
+    return SphereOrientation(
+      w: value.w,
+      x: -value.x,
+      y: -value.y,
+      z: -value.z,
+      timestampNanos: value.timestampNanos,
     );
   }
 }

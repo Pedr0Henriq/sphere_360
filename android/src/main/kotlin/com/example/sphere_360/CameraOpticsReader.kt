@@ -5,6 +5,7 @@ import android.graphics.ImageFormat
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.os.Build
+import android.graphics.Rect
 import kotlin.math.atan
 
 internal class CameraOpticsReader(context: Context) {
@@ -187,6 +188,59 @@ internal class CameraOpticsReader(context: Context) {
             CameraCharacteristics.LENS_INTRINSIC_CALIBRATION
         )?.map { it.toDouble() } ?: emptyList()
 
+        val distortion = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            characteristics.get(CameraCharacteristics.LENS_DISTORTION)
+                ?.map { it.toDouble() }
+        } else {
+            null
+        }
+
+        val activeArray = characteristics.get(
+            CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE
+        )?.let(::rectToList)
+
+        val preCorrectionArray = characteristics.get(
+            CameraCharacteristics.SENSOR_INFO_PRE_CORRECTION_ACTIVE_ARRAY_SIZE
+        )?.let(::rectToList)
+
+        val lensPoseRotation = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            characteristics.get(CameraCharacteristics.LENS_POSE_ROTATION)
+                ?.map { it.toDouble() }
+        } else {
+            null
+        }
+
+        val lensPoseTranslation = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            characteristics.get(CameraCharacteristics.LENS_POSE_TRANSLATION)
+                ?.map { it.toDouble() }
+        } else {
+            null
+        }
+
+        val lensPoseReference = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            characteristics.get(CameraCharacteristics.LENS_POSE_REFERENCE)
+        } else {
+            null
+        }
+
+        val distortionModes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            characteristics.get(
+                CameraCharacteristics.DISTORTION_CORRECTION_AVAILABLE_MODES
+            )?.map { it.toInt() } ?: emptyList()
+        } else {
+            emptyList()
+        }
+
+        val timestampSource = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            characteristics.get(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE)
+        } else {
+            null
+        }
+
+        val maxDigitalZoom = characteristics.get(
+            CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM
+        )?.toDouble()
+
         val capabilities = characteristics.get(
             CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES
         )
@@ -217,8 +271,25 @@ internal class CameraOpticsReader(context: Context) {
             "estimatedVerticalFovDeg" to verticalFov,
             "sensorOrientationDeg" to sensorOrientation,
             "intrinsicCalibration" to intrinsicCalibration,
+            "distortion" to distortion,
+            "activeArray" to activeArray,
+            "preCorrectionActiveArray" to preCorrectionArray,
+            "lensPoseRotation" to lensPoseRotation,
+            "lensPoseTranslation" to lensPoseTranslation,
+            "lensPoseReference" to lensPoseReference,
+            "distortionCorrectionAvailableModes" to distortionModes,
+            "distortionCorrectionMode" to "unknown",
+            "sensorTimestampSource" to timestampSource,
+            "maxDigitalZoom" to maxDigitalZoom,
             "isLogicalMultiCamera" to isLogicalMultiCamera,
             "physicalCameraIds" to physicalCameraIds
         )
     }
+
+    private fun rectToList(rect: Rect): List<Int> = listOf(
+        rect.left,
+        rect.top,
+        rect.right,
+        rect.bottom
+    )
 }

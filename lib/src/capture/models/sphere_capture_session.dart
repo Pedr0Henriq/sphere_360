@@ -1,4 +1,5 @@
 import '../../orientation/sphere_orientation.dart';
+import '../../camera/models/sphere_camera_calibration.dart';
 
 class SphereCapturedFrame {
   final String path;
@@ -11,6 +12,11 @@ class SphereCapturedFrame {
   final int? imageHeight;
   final int? sensorTimestamp;
   final int? sensorTimestampSource;
+  final int? effectiveDistortionCorrectionMode;
+  final int? orientationTimestampNanos;
+  final int? orientationDeltaNanos;
+  final String? orientationSyncMethod;
+  final bool? orientationSyncReliable;
 
   const SphereCapturedFrame({
     required this.path,
@@ -22,6 +28,11 @@ class SphereCapturedFrame {
     this.imageHeight,
     this.sensorTimestamp,
     this.sensorTimestampSource,
+    this.effectiveDistortionCorrectionMode,
+    this.orientationTimestampNanos,
+    this.orientationDeltaNanos,
+    this.orientationSyncMethod,
+    this.orientationSyncReliable,
   });
 }
 
@@ -33,6 +44,8 @@ class SphereCaptureSession {
   final double? verticalFov;
   final int? sensorOrientation;
   final String? cameraId;
+  final String? capturePlanId;
+  final SphereCameraCalibration? cameraCalibration;
 
   SphereCaptureSession({
     required this.id,
@@ -42,6 +55,8 @@ class SphereCaptureSession {
     this.verticalFov,
     this.sensorOrientation,
     this.cameraId,
+    this.capturePlanId,
+    this.cameraCalibration,
   }) : frames = List.unmodifiable(frames),
        createdAt = createdAt ?? DateTime.now();
 }

@@ -11,6 +11,7 @@ class SphereCameraPhoto {
     this.height,
     this.sensorTimestamp,
     this.sensorTimestampSource,
+    this.effectiveDistortionCorrectionMode,
   });
 
   final String path;
@@ -18,6 +19,7 @@ class SphereCameraPhoto {
   final int? height;
   final int? sensorTimestamp;
   final int? sensorTimestampSource;
+  final int? effectiveDistortionCorrectionMode;
 }
 
 class SphereCameraPreviewGeometry {

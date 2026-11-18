@@ -178,12 +178,15 @@ class _DemoHomeScreenState extends State<DemoHomeScreen> {
                 width: 72,
                 height: 72,
                 child: Image.file(
-                  File(session.framePaths.first),
+                  File(session.panoramaPath ?? session.framePaths.first),
                   fit: BoxFit.cover,
                 ),
               ),
               title: Text('Captura ${_formatDate(session.modifiedAt)}'),
-              subtitle: Text('${session.frameCount} fotografias'),
+              subtitle: Text(
+                '${session.frameCount} fotografias'
+                '${session.capturePlanId == null ? '' : ' · ${session.capturePlanId}'}',
+              ),
               trailing: const Icon(Icons.chevron_right),
               onTap: () => Navigator.of(context).push(
                 MaterialPageRoute<void>(
@@ -214,7 +217,23 @@ class SessionGalleryScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: Text('${session.frameCount} fotografias')),
+    appBar: AppBar(
+      title: Text('${session.frameCount} fotografias'),
+      actions: [
+        if (session.panoramaPath != null)
+          IconButton(
+            tooltip: 'Ver panorâmica',
+            icon: const Icon(Icons.panorama),
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => SpherePanoramaViewer(
+                  image: FileImage(File(session.panoramaPath!)),
+                ),
+              ),
+            ),
+          ),
+      ],
+    ),
     body: GridView.builder(
       padding: const EdgeInsets.all(8),
       gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(

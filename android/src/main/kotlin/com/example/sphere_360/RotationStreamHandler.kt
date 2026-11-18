@@ -6,6 +6,7 @@ import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import io.flutter.plugin.common.EventChannel
+import kotlin.math.sqrt
 
 internal class RotationStreamHandler(
     context: Context
@@ -17,7 +18,12 @@ internal class RotationStreamHandler(
     private val rotationSensor =
         sensorManager.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
 
+    private val gyroscopeSensor =
+        sensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
+
     private var eventSink: EventChannel.EventSink? = null
+    private var latestAngularVelocityDegreesPerSecond: Double? = null
+    private var latestGyroscopeTimestampNanos: Long = 0
 
     override fun onListen(
         arguments: Any?,
@@ -38,12 +44,22 @@ internal class RotationStreamHandler(
         }
 
         eventSink = events
+        latestAngularVelocityDegreesPerSecond = null
+        latestGyroscopeTimestampNanos = 0
 
         val registered = sensorManager.registerListener(
             this,
             sensor,
             SensorManager.SENSOR_DELAY_GAME
         )
+
+        if (gyroscopeSensor != null) {
+            sensorManager.registerListener(
+                this,
+                gyroscopeSensor,
+                SensorManager.SENSOR_DELAY_GAME
+            )
+        }
 
         if (!registered) {
             eventSink = null
@@ -57,6 +73,18 @@ internal class RotationStreamHandler(
     }
 
     override fun onSensorChanged(event: SensorEvent) {
+        if (event.sensor.type == Sensor.TYPE_GYROSCOPE) {
+            val radiansPerSecond = sqrt(
+                event.values[0] * event.values[0] +
+                    event.values[1] * event.values[1] +
+                    event.values[2] * event.values[2]
+            )
+            latestAngularVelocityDegreesPerSecond =
+                Math.toDegrees(radiansPerSecond.toDouble())
+            latestGyroscopeTimestampNanos = event.timestamp
+            return
+        }
+
         if (event.sensor.type != Sensor.TYPE_ROTATION_VECTOR) {
             return
         }
@@ -70,13 +98,18 @@ internal class RotationStreamHandler(
             event.values
         )
 
+        val gyroIsRecent = latestGyroscopeTimestampNanos != 0L &&
+            kotlin.math.abs(event.timestamp - latestGyroscopeTimestampNanos) <= 250_000_000L
+
         sink.success(
             mapOf(
                 "w" to quaternion[0].toDouble(),
                 "x" to quaternion[1].toDouble(),
                 "y" to quaternion[2].toDouble(),
                 "z" to quaternion[3].toDouble(),
-                "timestampNanos" to event.timestamp
+                "timestampNanos" to event.timestamp,
+                "angularVelocityDegreesPerSecond" to
+                    if (gyroIsRecent) latestAngularVelocityDegreesPerSecond else null
             )
         )
     }
@@ -93,5 +126,7 @@ internal class RotationStreamHandler(
     fun dispose() {
         sensorManager.unregisterListener(this)
         eventSink = null
+        latestAngularVelocityDegreesPerSecond = null
+        latestGyroscopeTimestampNanos = 0
     }
 }

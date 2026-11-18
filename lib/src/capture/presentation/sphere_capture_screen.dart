@@ -7,7 +7,9 @@ import '../../camera/backends/flutter_camera_backend.dart';
 import '../../camera/backends/sphere_camera_backend.dart';
 import '../../orientation/sphere_orientation.dart';
 import '../../orientation/sphere_orientation_service.dart';
+import '../../orientation/sphere_orientation_history.dart';
 import '../guidance/sphere_capture_guide.dart';
+import '../guidance/sphere_capture_stability.dart';
 import '../coverage/sphere_capture_coverage_report.dart';
 import 'widgets/sphere_coverage_panel.dart';
 import '../../camera/models/camera_optics.dart';
@@ -21,6 +23,10 @@ import 'dart:math' as math;
 
 import '../models/sphere_capture_session.dart';
 import '../services/sphere_session_store.dart';
+import '../services/sphere_panorama_service.dart';
+import '../optimization/sphere_capture_plan_adapter.dart';
+import '../planning/spherical_capture_planner.dart';
+import '../planning/sphere_capture_plan_selection.dart';
 import '../../camera/models/sphere_camera_option.dart';
 
 class SphereCaptureScreen extends StatefulWidget {
@@ -29,6 +35,7 @@ class SphereCaptureScreen extends StatefulWidget {
   final SphereCameraBackendKind cameraBackend;
   final String? camera2CameraId;
   final SphereCameraOption? cameraOption;
+  final SphereCaptureStabilityConfig stabilityConfig;
 
   const SphereCaptureScreen({
     super.key,
@@ -37,6 +44,7 @@ class SphereCaptureScreen extends StatefulWidget {
     this.cameraBackend = SphereCameraBackendKind.cameraX,
     this.camera2CameraId,
     this.cameraOption,
+    this.stabilityConfig = const SphereCaptureStabilityConfig(),
   });
 
   @override
@@ -47,6 +55,10 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
   static const _structured16Requested = bool.fromEnvironment(
     'SPHERE_STRUCTURED_16',
     defaultValue: false,
+  );
+  static const _requestedCapturePlan = String.fromEnvironment(
+    'SPHERE_CAPTURE_PLAN',
+    defaultValue: '',
   );
 
   SphereCameraBackend? _cameraBackend;
@@ -64,14 +76,14 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
   SphereCaptureTarget? _activeTarget;
 
   SphereOrientation? _previousSensorSample;
+  final SphereOrientationHistory _orientationHistory =
+      SphereOrientationHistory();
+  SphereCaptureReadiness _captureReadiness =
+      SphereCaptureReadiness.misaligned;
 
   int? _alignedSinceNanos;
 
   int _nextAllowedCaptureAtNanos = 0;
-
-  static const double _maximumAngularSpeed = 8.0;
-
-  static const int _requiredStableNanos = 700000000;
 
   static const int _captureCooldownNanos = 1500000000;
 
@@ -85,6 +97,7 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
   bool _isCapturing = false;
   bool _isFinishing = false;
   bool _usingStructured16 = false;
+  String _capturePlanId = 'fov';
 
   String? _error;
 
@@ -202,8 +215,12 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
             projection = SphereTargetProjection.project(
               target: match.target,
               orientation: orientation,
-              horizontalFov: _cameraOptics?.estimatedVerticalFovDeg ?? 56.28,
-              verticalFov: _cameraOptics?.estimatedHorizontalFovDeg ?? 70.98,
+              horizontalFov: _captureHorizontalFov ??
+                  _cameraOptics?.estimatedHorizontalFovDeg ??
+                  56.28,
+              verticalFov: _captureVerticalFov ??
+                  _cameraOptics?.estimatedVerticalFovDeg ??
+                  70.98,
             );
           }
         }
@@ -216,6 +233,13 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
           screenQuarterTurns: screenQuarterTurns,
         );
         final imageRect = geometry.imageRectFor(ui.Size(width, height));
+        final readiness = _captureReadiness;
+        final targetReady = readiness == SphereCaptureReadiness.ready;
+        // A cor azul representa que a direção óptica está alinhada. O verde
+        // só aparece quando direção, roll e estabilidade estão aprovados.
+        final targetAligned = match != null &&
+            match.errorDegrees <=
+                widget.stabilityConfig.angularToleranceDegrees;
 
         return Stack(
           fit: StackFit.expand,
@@ -270,17 +294,21 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
                       decoration: BoxDecoration(
                         shape: BoxShape.circle,
                         border: Border.all(
-                          color: match.isAligned
+                          color: targetReady
                               ? Colors.greenAccent
+                              : targetAligned
+                              ? Colors.blueAccent
                               : Colors.orangeAccent,
                           width: 4,
                         ),
-                        color: match.isAligned
+                        color: targetReady
                             ? Colors.green.withValues(alpha: 0.25)
+                            : targetAligned
+                            ? Colors.blue.withValues(alpha: 0.20)
                             : Colors.orange.withValues(alpha: 0.15),
                       ),
                       child: Icon(
-                        match.isAligned ? Icons.check : Icons.circle_outlined,
+                        targetReady ? Icons.check : Icons.circle_outlined,
                         size: 22,
                         color: Colors.white,
                       ),
@@ -305,13 +333,25 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
                           borderRadius: BorderRadius.circular(20),
                         ),
                         child: Text(
-                          match.isAligned
+                          targetReady
                               ? 'Alinhado! Pronto para capturar'
+                              : readiness == SphereCaptureReadiness.moving
+                              ? 'Mantenha o celular estável'
+                              : readiness == SphereCaptureReadiness.stabilizing
+                              ? 'Estabilizando...'
+                              : match.errorDegrees <=
+                                        widget.stabilityConfig
+                                            .angularToleranceDegrees &&
+                                    match.rollErrorDegrees != null &&
+                                    match.target.rollToleranceDegrees != null &&
+                                    match.rollErrorDegrees! >
+                                        match.target.rollToleranceDegrees!
+                              ? 'Corrija a inclinação'
                               : projection == null
                               ? 'Gire até encontrar o alvo'
                               : 'Alinhe o círculo com a mira',
                           style: TextStyle(
-                            color: match.isAligned
+                            color: targetReady
                                 ? Colors.greenAccent
                                 : Colors.white,
                             fontWeight: FontWeight.w600,
@@ -384,6 +424,7 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
         _isCapturing ||
         _isReverting) {
       _alignedSinceNanos = null;
+      _captureReadiness = SphereCaptureReadiness.misaligned;
       if (guide != null) {
         _debugCaptureBlock('captura indisponível: alvo/estado ocupado');
       }
@@ -394,8 +435,9 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
 
     final match = _getCurrentTargetMatch(direction, orientation: orientation);
 
-    if (match == null || !match.isAligned) {
+    if (match == null) {
       _alignedSinceNanos = null;
+      _captureReadiness = SphereCaptureReadiness.misaligned;
       _debugCaptureBlock(
         match == null
             ? 'nenhum alvo pendente'
@@ -406,10 +448,32 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
       return;
     }
 
-    final angularSpeed = _calculateAngularSpeed(previous, orientation);
-
-    if (angularSpeed == null || angularSpeed > _maximumAngularSpeed) {
+    final directionAligned =
+        match.errorDegrees <= widget.stabilityConfig.angularToleranceDegrees;
+    final rollAligned = match.rollErrorDegrees == null ||
+        match.target.rollToleranceDegrees == null ||
+        match.rollErrorDegrees! <= match.target.rollToleranceDegrees!;
+    if (!directionAligned || !rollAligned) {
       _alignedSinceNanos = null;
+      _captureReadiness = SphereCaptureReadiness.misaligned;
+      _debugCaptureBlock(
+        !directionAligned
+            ? 'erro de direção ${match.errorDegrees.toStringAsFixed(1)}°'
+            : 'roll ${match.rollErrorDegrees!.toStringAsFixed(1)}° '
+                '(limite ${match.target.rollToleranceDegrees!.toStringAsFixed(1)}°)',
+      );
+      return;
+    }
+
+    final angularSpeed =
+        orientation.angularVelocityDegreesPerSecond ??
+        _calculateAngularSpeed(previous, orientation);
+
+    if (angularSpeed == null ||
+        angularSpeed >
+            widget.stabilityConfig.maximumAngularSpeedDegreesPerSecond) {
+      _alignedSinceNanos = null;
+      _captureReadiness = SphereCaptureReadiness.moving;
       _debugCaptureBlock(
         angularSpeed == null
             ? 'sem intervalo válido entre amostras do sensor'
@@ -422,6 +486,7 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
 
     if (now < _nextAllowedCaptureAtNanos) {
       _alignedSinceNanos = null;
+      _captureReadiness = SphereCaptureReadiness.moving;
       _debugCaptureBlock('cooldown ativo');
       return;
     }
@@ -430,15 +495,19 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
 
     final stableDuration = now - _alignedSinceNanos!;
 
-    if (stableDuration < _requiredStableNanos) {
+    final requiredStableNanos =
+        widget.stabilityConfig.requiredStableDuration.inMicroseconds * 1000;
+    if (stableDuration < requiredStableNanos) {
+      _captureReadiness = SphereCaptureReadiness.stabilizing;
       _debugCaptureBlock(
-        'estabilidade ${stableDuration ~/ 1000000}ms/${_requiredStableNanos ~/ 1000000}ms',
+        'estabilidade ${stableDuration ~/ 1000000}ms/${requiredStableNanos ~/ 1000000}ms',
       );
       return;
     }
 
     // Impede que o mesmo alvo provoque múltiplos disparos.
     _alignedSinceNanos = null;
+    _captureReadiness = SphereCaptureReadiness.ready;
 
     _nextAllowedCaptureAtNanos = now + _captureCooldownNanos;
 
@@ -496,9 +565,7 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
     _captureVerticalFov = verticalFov;
 
     final direction = SphereCameraDirection.fromOrientation(orientation);
-    final structured16 =
-        kDebugMode &&
-        _structured16Requested &&
+    final ultrawideCompatible =
         widget.cameraOption?.backend == SphereCameraBackendKind.camera2 &&
         widget.cameraOption?.label == 'Ultrawide' &&
         horizontalFov >= 70 &&
@@ -506,8 +573,39 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
         verticalFov >= 70 &&
         verticalFov <= 125;
 
+    // Precedência: SPHERE_CAPTURE_PLAN explícito, depois a flag legada. Sem
+    // configuração, a ultrawide usa structured16; outras lentes mantêm o
+    // gerador baseado no FOV existente.
+    final selectedPlan = SphereCapturePlanSelector.resolve(
+      requestedPlan: _requestedCapturePlan,
+      legacyStructured16: _structured16Requested,
+      ultrawideCompatible: ultrawideCompatible,
+      debugMode: kDebugMode,
+    );
+    final structured16 =
+        selectedPlan == SphereCapturePlanSelection.structured16;
+    final compact13 = selectedPlan == SphereCapturePlanSelection.compact13;
+
     final guide = structured16
         ? SphereCaptureGuide.fromStructured16(initialHeading: direction.heading)
+        : compact13
+        ? SphereCaptureGuide.fromTargets(
+            SphereCapturePlanAdapter.toSphericalTargets(
+              SphericalCapturePlanner(
+                SphericalCapturePlannerConfig(
+                  horizontalFovDegrees: horizontalFov,
+                  verticalFovDegrees: verticalFov,
+                  sampleCount: 128,
+                ),
+              ).compact13(),
+              referenceOrientation: orientation,
+              // O plano compacto usa o quaternion para preservar a referência
+              // geométrica, mas não exige o roll nominal do candidato. Esse
+              // roll é arbitrário para a postura real do usuário e não deve
+              // bloquear uma direção óptica corretamente centralizada.
+              rollToleranceDegrees: 180,
+            ),
+          )
         : SphereCaptureGuide.fromCameraFov(
             initialHeading: direction.heading,
             horizontalFov: horizontalFov,
@@ -515,13 +613,15 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
             desiredOverlap: 0.45,
           );
 
-    if (kDebugMode && _structured16Requested) {
-      debugPrint(
-        structured16
-            ? '[Sphere360] Experimento estruturado de 16 fotos ativado.'
-            : '[Sphere360] Experimento de 16 fotos ignorado: '
-                  'lente incompatível ou FOV indisponível.',
-      );
+    if (kDebugMode &&
+        (_structured16Requested || _requestedCapturePlan.isNotEmpty)) {
+      final message = compact13
+          ? '[Sphere360] Plano compact13 ativado.'
+          : structured16
+          ? '[Sphere360] Plano structured16 ativado.'
+          : '[Sphere360] Plano solicitado ignorado: '
+                'lente incompatível ou FOV indisponível.';
+      debugPrint(message);
     }
 
     setState(() {
@@ -530,8 +630,13 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
           .nearest(direction, orientation: orientation)
           ?.target;
       _usingStructured16 = structured16;
-
+      _capturePlanId = compact13
+          ? 'compact13'
+          : structured16
+          ? 'structured16'
+          : 'fov';
       _alignedSinceNanos = null;
+      _captureReadiness = SphereCaptureReadiness.misaligned;
       _nextAllowedCaptureAtNanos = 0;
     });
   }
@@ -629,17 +734,15 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
       );
     }
 
-    final aligned = match.isAligned;
-    final movement = _calculateAngularSpeed(_previousSensorSample, orientation);
-    final instruction = !match.isAligned && match.errorDegrees > 5
-        ? 'Aponte para o alvo'
-        : !match.isRollAligned
-        ? 'Corrija a inclinação'
-        : _isCapturing
+    final aligned = _captureReadiness != SphereCaptureReadiness.misaligned;
+    final instruction = _isCapturing
         ? 'Capturando'
-        : movement == null || movement > _maximumAngularSpeed
-        ? 'Mantenha o celular estável'
-        : 'Mantenha o celular estável';
+        : switch (_captureReadiness) {
+            SphereCaptureReadiness.misaligned => 'Aponte para o alvo',
+            SphereCaptureReadiness.moving => 'Mantenha o celular estável',
+            SphereCaptureReadiness.stabilizing => 'Estabilizando...',
+            SphereCaptureReadiness.ready => 'Pronto — capturando',
+          };
 
     final headingDelta =
         (match.target.heading - direction.heading + 540) % 360 - 180;
@@ -693,6 +796,7 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
         if (!mounted) return;
 
         _orientation = orientation;
+        _orientationHistory.add(orientation);
 
         // Processa cada amostra recebida.
         _processGuidedCapture(orientation);
@@ -785,6 +889,21 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
       final captureRequestedAt = DateTime.now();
 
       final picture = await backend.capture();
+      final syncSelection = _selectOrientationForPicture(
+        picture.sensorTimestamp,
+        picture.sensorTimestampSource,
+        fallback: pose,
+      );
+      final capturedPose = syncSelection?.orientation ?? pose;
+      if (kDebugMode) {
+        debugPrint(
+          '[Sphere360][Sync] método=${syncSelection?.method ?? 'none'} '
+          'confiável=${syncSelection?.reliable ?? false} '
+          'deltaNs=${syncSelection?.deltaNanos ?? 'n/a'} '
+          'cameraTs=${picture.sensorTimestamp ?? 'n/a'} '
+          'source=${picture.sensorTimestampSource ?? 'n/a'}',
+        );
+      }
 
       final sessionDirectory = await const SphereSessionStore()
           .sessionDirectory(_sessionId);
@@ -823,12 +942,19 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
             path: savedImage.path,
             capturedAt: captureRequestedAt,
             targetId: target?.id,
-            orientation: pose,
+            orientation: capturedPose,
             cameraId: backend.cameraId,
             imageWidth: picture.width,
             imageHeight: picture.height,
             sensorTimestamp: picture.sensorTimestamp,
             sensorTimestampSource: picture.sensorTimestampSource,
+            effectiveDistortionCorrectionMode:
+                picture.effectiveDistortionCorrectionMode,
+            orientationTimestampNanos:
+                syncSelection?.orientationTimestampNanos,
+            orientationDeltaNanos: syncSelection?.deltaNanos,
+            orientationSyncMethod: syncSelection?.method ?? 'trigger_fallback',
+            orientationSyncReliable: syncSelection?.reliable ?? false,
           ),
         );
 
@@ -875,6 +1001,28 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
     }
   }
 
+  SphereOrientationSelection? _selectOrientationForPicture(
+    int? exposureTimestampNanos,
+    int? timestampSource, {
+    required SphereOrientation? fallback,
+  }) {
+    // Camera2 SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME = 1. SensorEvent.timestamp
+    // também usa a base monotônica do Android nesse caso. Com UNKNOWN (0) ou
+    // CameraX sem timestamp de exposição, não correlacionamos relógios.
+    if (timestampSource != 1 || exposureTimestampNanos == null) {
+      return fallback == null
+          ? null
+          : SphereOrientationSelection(
+              orientation: fallback,
+              orientationTimestampNanos: fallback.timestampNanos,
+              deltaNanos: 0,
+              method: 'trigger_fallback',
+              reliable: false,
+            );
+    }
+    return _orientationHistory.select(exposureTimestampNanos);
+  }
+
   Future<void> _completeCapture() async {
     if (_frames.isEmpty || _isCapturing || _isFinishing) return;
 
@@ -887,10 +1035,32 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
       verticalFov: _captureVerticalFov,
       sensorOrientation: _cameraOptics?.sensorOrientationDeg,
       cameraId: _cameraBackend?.cameraId,
+      capturePlanId: _capturePlanId,
+      cameraCalibration: _cameraOptics?.toCalibration(
+        jpegWidth: _frames.first.imageWidth,
+        jpegHeight: _frames.first.imageHeight,
+        effectiveDistortionCorrectionMode:
+            _frames.first.effectiveDistortionCorrectionMode,
+      ),
     );
 
     try {
-      await const SphereSessionStore().saveSession(session);
+      const store = SphereSessionStore();
+      await store.saveSession(session);
+      final calibration = session.cameraCalibration;
+      if (calibration != null) {
+        await store.saveCalibrationReport(session.id, calibration);
+        if (kDebugMode) {
+          debugPrint(
+            '[Sphere360][Calibration] relatório salvo; '
+            'status=${calibration.status} '
+            'intrinsics=${calibration.intrinsicCalibration.length} '
+            'distortion=${calibration.distortion?.length ?? 0} '
+            'correction=${calibration.distortionCorrectionMode}',
+          );
+        }
+      }
+      await _generatePanorama(store, session.id);
       _debugStructured16Report();
       if (!mounted) return;
       widget.onCompleted(session);
@@ -900,6 +1070,31 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Não foi possível salvar a sessão: $error')),
       );
+    }
+  }
+
+  Future<void> _generatePanorama(
+    SphereSessionStore store,
+    String sessionId,
+  ) async {
+    try {
+      final directory = await store.sessionDirectoryPath(sessionId);
+      final result = await SpherePanoramaService().generate(
+        sessionDirectory: directory,
+      );
+      debugPrint(
+        '[Sphere360][Panorama] Gerada: ${result.path} '
+        '(${result.width}x${result.height}, '
+        '${result.coveragePercent.toStringAsFixed(2)}% projetado)',
+      );
+      for (final warning in result.warnings) {
+        debugPrint('[Sphere360][Panorama] Aviso: $warning');
+      }
+    } catch (error, stackTrace) {
+      // A sessão já foi salva; falha no processamento não pode impedir o
+      // retorno à galeria nem apagar os JPEGs originais.
+      debugPrint('[Sphere360][Panorama] Geração indisponível: $error');
+      debugPrintStack(stackTrace: stackTrace);
     }
   }
 
@@ -1072,7 +1267,9 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
               const SizedBox(height: 16),
 
               IconButton.filled(
-                onPressed: _isCapturing || _guide != null
+                onPressed:
+                    _isCapturing ||
+                        (_guide != null && _orientationError == null)
                     ? null
                     : () => _capturePhoto(),
                 iconSize: 36,

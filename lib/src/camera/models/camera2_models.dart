@@ -43,6 +43,7 @@ class Camera2Capture {
     required this.width,
     required this.height,
     this.sensorTimestamp,
+    this.effectiveDistortionCorrectionMode,
   });
 
   final String cameraId;
@@ -50,6 +51,7 @@ class Camera2Capture {
   final int width;
   final int height;
   final int? sensorTimestamp;
+  final int? effectiveDistortionCorrectionMode;
 
   factory Camera2Capture.fromMap(Map<String, dynamic> map) {
     return Camera2Capture(
@@ -58,6 +60,8 @@ class Camera2Capture {
       width: (map['width'] as num).toInt(),
       height: (map['height'] as num).toInt(),
       sensorTimestamp: (map['sensorTimestamp'] as num?)?.toInt(),
+      effectiveDistortionCorrectionMode:
+          (map['effectiveDistortionCorrectionMode'] as num?)?.toInt(),
     );
   }
 }
