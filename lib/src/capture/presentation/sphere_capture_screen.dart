@@ -24,8 +24,6 @@ import 'dart:math' as math;
 import '../models/sphere_capture_session.dart';
 import '../services/sphere_session_store.dart';
 import '../services/sphere_panorama_service.dart';
-import '../optimization/sphere_capture_plan_adapter.dart';
-import '../planning/spherical_capture_planner.dart';
 import '../../camera/models/sphere_camera_option.dart';
 
 class SphereCaptureScreen extends StatefulWidget {
@@ -85,7 +83,6 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
   bool _isLoading = true;
   bool _isCapturing = false;
   bool _isFinishing = false;
-  bool _isPlanning = false;
   String _capturePlanId = 'fov';
   String? _finishingMessage;
 
@@ -517,11 +514,11 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
     debugPrint('[Sphere360] Captura aguardando: $reason');
   }
 
-  Future<void> _startGuidedCapture() async {
+  void _startGuidedCapture() {
     final orientation = _orientation;
     final optics = _cameraOptics;
 
-    if (orientation == null || _frames.isNotEmpty || _isPlanning) {
+    if (orientation == null || _frames.isNotEmpty) {
       return;
     }
 
@@ -561,62 +558,19 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
 
     final direction = SphereCameraDirection.fromOrientation(orientation);
 
-    // Permite que a tela seja pintada antes da busca geométrica. O cálculo é
-    // limitado a 20 fotos para manter a experiência viável para uma pessoa.
-    if (mounted) {
-      setState(() => _isPlanning = true);
-      await Future<void>.delayed(Duration.zero);
-    }
-
-    final planner = SphericalCapturePlanner(
-      SphericalCapturePlannerConfig(
-        horizontalFovDegrees: horizontalFov,
-        verticalFovDegrees: verticalFov,
-        targetOverlap: 0.25,
-        sampleCount: 256,
-        maximumPhotographs: 64,
-        maximumCandidates: 350,
-      ),
+    // A produção usa exclusivamente a distribuição derivada do FOV da lente.
+    // Não existe limite artificial de fotos: uma lente mais estreita gera mais
+    // alvos naturalmente para manter a sobreposição desejada.
+    final guide = SphereCaptureGuide.fromCameraFov(
+      initialHeading: direction.heading,
+      horizontalFov: horizontalFov,
+      verticalFov: verticalFov,
+      desiredOverlap: 0.35,
     );
-    SphericalCapturePlan? plan;
-    try {
-      // O plano é calculado no referencial canônico. O adaptador aplica a
-      // referência horizontal real do aparelho exatamente uma vez.
-      plan = planner.findBest();
-    } catch (error) {
-      if (mounted) {
-        setState(() => _isPlanning = false);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Não foi possível calcular a captura: $error'),
-          ),
-        );
-      }
-      return;
-    }
-
-    if (!mounted) return;
-
-    final guide = plan == null
-        ? SphereCaptureGuide.fromCameraFov(
-            initialHeading: direction.heading,
-            horizontalFov: horizontalFov,
-            verticalFov: verticalFov,
-            desiredOverlap: 0.35,
-          )
-        : SphereCaptureGuide.fromTargets(
-            SphereCapturePlanAdapter.toSphericalTargets(
-              plan,
-              referenceOrientation: orientation,
-              // O planejamento controla a direção óptica. O roll nominal não
-              // deve bloquear uma postura de retrato válida do usuário.
-              rollToleranceDegrees: 180,
-            ),
-          );
 
     if (kDebugMode) {
       debugPrint(
-        '[Sphere360] Plano automático: ${plan?.id ?? 'fallback_fov'}; '
+        '[Sphere360] Plano automático baseado no FOV; '
         '${guide.targets.length} fotos; FOV '
         '${horizontalFov.toStringAsFixed(2)}° x '
         '${verticalFov.toStringAsFixed(2)}°',
@@ -628,8 +582,7 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
       _activeTarget = guide
           .nearest(direction, orientation: orientation)
           ?.target;
-      _capturePlanId = plan?.id ?? 'fov';
-      _isPlanning = false;
+      _capturePlanId = 'fov';
       _alignedSinceNanos = null;
       _captureReadiness = SphereCaptureReadiness.misaligned;
       _nextAllowedCaptureAtNanos = 0;
@@ -705,9 +658,7 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
 
     if (guide == null) {
       return OutlinedButton.icon(
-        onPressed: orientation == null || _isPlanning
-            ? null
-            : _startGuidedCapture,
+        onPressed: orientation == null ? null : _startGuidedCapture,
         icon: const Icon(Icons.explore),
         label: const Text('Iniciar captura guiada'),
       );
@@ -1200,7 +1151,7 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
         title: const Text('Captura 360°'),
         leading: IconButton(
           icon: const Icon(Icons.close),
-          onPressed: _isFinishing || _isPlanning ? null : _cancelCapture,
+          onPressed: _isFinishing ? null : _cancelCapture,
         ),
         actions: [
           TextButton(
@@ -1228,7 +1179,7 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
       body: Stack(
         children: [
           _buildBody(),
-          if (_isPlanning || _isFinishing)
+          if (_isFinishing)
             Positioned.fill(
               child: ColoredBox(
                 color: Colors.black54,
@@ -1241,11 +1192,7 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
                         children: [
                           const CircularProgressIndicator(),
                           const SizedBox(height: 16),
-                          Text(
-                            _isPlanning
-                                ? 'Calculando a captura…'
-                                : (_finishingMessage ?? 'Finalizando…'),
-                          ),
+                          Text(_finishingMessage ?? 'Finalizando…'),
                         ],
                       ),
                     ),
