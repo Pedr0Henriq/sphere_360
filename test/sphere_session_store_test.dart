@@ -98,6 +98,21 @@ void main() {
     expect(sessions.every((session) => session.frameCount == 1), isTrue);
   });
 
+  test('remove somente a sessão solicitada', () async {
+    final sessionStore = store();
+    await createSession(sessionStore, 'keep');
+    await createSession(sessionStore, 'remove');
+
+    await sessionStore.deleteSession('remove');
+
+    final sessions = await store().listSessions();
+    expect(sessions.map((session) => session.id), ['keep']);
+    expect(
+      await Directory('${documents.path}/sphere_360/sessions/remove').exists(),
+      isFalse,
+    );
+  });
+
   test(
     'recupera sessão incompleta e sessão antiga no diretório temporário',
     () async {

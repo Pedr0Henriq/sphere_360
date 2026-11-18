@@ -58,6 +58,29 @@ class SphereSessionStore {
     return (await sessionDirectory(sessionId)).path;
   }
 
+  /// Remove somente os diretórios pertencentes à sessão informada.
+  ///
+  /// A operação também verifica o diretório legado para permitir excluir
+  /// sessões criadas por versões antigas, sem tocar em outras sessões.
+  Future<void> deleteSession(String sessionId) async {
+    if (sessionId.trim().isEmpty ||
+        sessionId.contains('/') ||
+        sessionId.contains('\\')) {
+      throw ArgumentError.value(
+        sessionId,
+        'sessionId',
+        'identificador inválido',
+      );
+    }
+
+    for (final sessions in await _knownSessionDirectories()) {
+      final directory = Directory('${sessions.path}/$sessionId');
+      if (await directory.exists()) {
+        await directory.delete(recursive: true);
+      }
+    }
+  }
+
   Future<void> saveSession(SphereCaptureSession session) async {
     final directory = await sessionDirectory(session.id);
     final manifest = File('${directory.path}/session.json');
@@ -161,8 +184,8 @@ class SphereSessionStore {
               ?.toInt(),
           effectiveDistortionCorrectionMode:
               (raw['effectiveDistortionCorrectionMode'] as num?)?.toInt(),
-          orientationTimestampNanos:
-              (raw['orientationTimestampNanos'] as num?)?.toInt(),
+          orientationTimestampNanos: (raw['orientationTimestampNanos'] as num?)
+              ?.toInt(),
           orientationDeltaNanos: (raw['orientationDeltaNanos'] as num?)
               ?.toInt(),
           orientationSyncMethod: raw['orientationSyncMethod'] as String?,
@@ -215,10 +238,9 @@ class SphereSessionStore {
                 .whereType<File>()
                 .where((file) => file.path.toLowerCase().endsWith('.jpg'))
                 .where(
-                  (file) =>
-                      !generatedJpegNames.contains(
-                        file.uri.pathSegments.last.toLowerCase(),
-                      ),
+                  (file) => !generatedJpegNames.contains(
+                    file.uri.pathSegments.last.toLowerCase(),
+                  ),
                 )
                 .map((file) => file.path)
                 .toList()

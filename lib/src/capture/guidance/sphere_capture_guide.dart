@@ -187,6 +187,7 @@ class SphereCaptureGuide {
     required double horizontalFov,
     required double verticalFov,
     double desiredOverlap = 0.45,
+    int? maximumTargets,
   }) {
     if (horizontalFov <= 0 ||
         horizontalFov >= 180 ||
@@ -251,7 +252,10 @@ class SphereCaptureGuide {
       const SphereCaptureTarget(id: 'nadir', heading: 0, elevation: -90),
     ]);
 
-    return SphereCaptureGuide._(targets);
+    final limited = maximumTargets == null || targets.length <= maximumTargets
+        ? targets
+        : _limitTargets(targets, maximumTargets);
+    return SphereCaptureGuide._(limited);
   }
 
   int get capturedCount => _captured.length;
@@ -305,6 +309,30 @@ class SphereCaptureGuide {
 
     return nearestMatch;
   }
+}
+
+List<SphereCaptureTarget> _limitTargets(
+  List<SphereCaptureTarget> targets,
+  int maximumTargets,
+) {
+  if (maximumTargets < 2) {
+    throw ArgumentError.value(maximumTargets, 'maximumTargets');
+  }
+  final poles = targets
+      .where((target) => target.elevation.abs() >= 89)
+      .toList(growable: false);
+  final body = targets
+      .where((target) => target.elevation.abs() < 89)
+      .toList(growable: false);
+  final available = math.max(0, maximumTargets - poles.length);
+  if (body.length <= available) return List.unmodifiable(targets);
+
+  final selected = <SphereCaptureTarget>[];
+  for (var index = 0; index < available; index++) {
+    final source = (index * body.length / available).floor();
+    selected.add(body[source.clamp(0, body.length - 1)]);
+  }
+  return List.unmodifiable([...selected, ...poles]);
 }
 
 double _rollDifferenceDegrees(

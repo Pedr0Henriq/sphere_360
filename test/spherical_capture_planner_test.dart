@@ -37,11 +37,17 @@ void main() {
     );
 
     expect(
-      geometry.containsGlobalDirection(const SphericalDirection(0, 0, -1), identity),
+      geometry.containsGlobalDirection(
+        const SphericalDirection(0, 0, -1),
+        identity,
+      ),
       true,
     );
     expect(
-      geometry.containsGlobalDirection(const SphericalDirection(0, 0, 1), identity),
+      geometry.containsGlobalDirection(
+        const SphericalDirection(0, 0, 1),
+        identity,
+      ),
       false,
     );
     expect(validator.coverageMaskFor(identity), isNotEmpty);
@@ -62,7 +68,10 @@ void main() {
     expect(plan.targets.where((target) => target.elevation == 45).length, 4);
     expect(plan.targets.where((target) => target.elevation == 0).length, 6);
     expect(plan.targets.where((target) => target.elevation == -45).length, 4);
-    expect(plan.targets.where((target) => target.elevation.abs() == 90).length, 2);
+    expect(
+      plan.targets.where((target) => target.elevation.abs() == 90).length,
+      2,
+    );
   });
 
   test('compact13 produz 13 alvos na ordem planejada', () {
@@ -103,45 +112,6 @@ void main() {
     expect(targets, hasLength(13));
     expect(targets.map((target) => target.id).toSet(), hasLength(13));
     expect(targets.every((target) => target.orientation != null), isTrue);
-  });
-
-  test('seleção de plano respeita precedência e compatibilidade', () {
-    expect(
-      SphereCapturePlanSelector.resolve(
-        requestedPlan: 'compact13',
-        legacyStructured16: true,
-        ultrawideCompatible: true,
-        debugMode: true,
-      ),
-      SphereCapturePlanSelection.compact13,
-    );
-    expect(
-      SphereCapturePlanSelector.resolve(
-        requestedPlan: '',
-        legacyStructured16: true,
-        ultrawideCompatible: true,
-        debugMode: true,
-      ),
-      SphereCapturePlanSelection.structured16,
-    );
-    expect(
-      SphereCapturePlanSelector.resolve(
-        requestedPlan: 'compact13',
-        legacyStructured16: false,
-        ultrawideCompatible: false,
-        debugMode: true,
-      ),
-      SphereCapturePlanSelection.fov,
-    );
-    expect(
-      SphereCapturePlanSelector.resolve(
-        requestedPlan: 'compact13',
-        legacyStructured16: false,
-        ultrawideCompatible: true,
-        debugMode: false,
-      ),
-      SphereCapturePlanSelection.fov,
-    );
   });
 
   test('sobreposição idêntica cria uma aresta', () {
@@ -255,6 +225,9 @@ void main() {
 
     expect(plan.overlap.neighborCounts.length, 16);
     expect(plan.overlap.criticalPairs, isA<List<String>>());
-    expect(plan.overlap.pairs.every((pair) => pair.sharedAreaSteradians >= 0), true);
+    expect(
+      plan.overlap.pairs.every((pair) => pair.sharedAreaSteradians >= 0),
+      true,
+    );
   });
 }

@@ -183,16 +183,16 @@ class _DemoHomeScreenState extends State<DemoHomeScreen> {
                 ),
               ),
               title: Text('Captura ${_formatDate(session.modifiedAt)}'),
-              subtitle: Text(
-                '${session.frameCount} fotografias'
-                '${session.capturePlanId == null ? '' : ' · ${session.capturePlanId}'}',
-              ),
+              subtitle: Text('${session.frameCount} fotografias'),
               trailing: const Icon(Icons.chevron_right),
-              onTap: () => Navigator.of(context).push(
-                MaterialPageRoute<void>(
-                  builder: (_) => SessionGalleryScreen(session: session),
-                ),
-              ),
+              onTap: () async {
+                final changed = await Navigator.of(context).push<bool>(
+                  MaterialPageRoute<bool>(
+                    builder: (_) => SessionGalleryScreen(session: session),
+                  ),
+                );
+                if (changed == true) await _loadSessions();
+              },
             ),
           );
         },
@@ -210,49 +210,163 @@ class _DemoHomeScreenState extends State<DemoHomeScreen> {
   }
 }
 
-class SessionGalleryScreen extends StatelessWidget {
+class SessionGalleryScreen extends StatefulWidget {
   const SessionGalleryScreen({required this.session, super.key});
 
   final SphereStoredSession session;
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(
-      title: Text('${session.frameCount} fotografias'),
-      actions: [
-        if (session.panoramaPath != null)
+  State<SessionGalleryScreen> createState() => _SessionGalleryScreenState();
+}
+
+class _SessionGalleryScreenState extends State<SessionGalleryScreen> {
+  final _store = const SphereSessionStore();
+  late SphereStoredSession _session = widget.session;
+  bool _generating = false;
+  bool _deleting = false;
+
+  Future<void> _generatePanorama() async {
+    if (_generating || _deleting) return;
+    setState(() => _generating = true);
+    try {
+      final directory = await _store.sessionDirectoryPath(_session.id);
+      await SpherePanoramaService().generate(sessionDirectory: directory);
+      final refreshed = (await _store.listSessions()).where(
+        (item) => item.id == _session.id,
+      );
+      if (!mounted) return;
+      if (refreshed.isEmpty) {
+        throw StateError('A sessão não foi encontrada após a geração.');
+      }
+      setState(() => _session = refreshed.first);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Panorama gerado com sucesso.')),
+      );
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Não foi possível gerar o panorama: $error')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _generating = false);
+    }
+  }
+
+  Future<void> _deleteSession() async {
+    if (_generating || _deleting) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Apagar captura?'),
+        content: const Text(
+          'As fotografias e o panorama desta sessão serão removidos.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton.tonal(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Apagar'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    setState(() => _deleting = true);
+    try {
+      await _store.deleteSession(_session.id);
+      if (mounted) Navigator.of(context).pop(true);
+    } catch (error) {
+      if (mounted) {
+        setState(() => _deleting = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Não foi possível apagar a sessão: $error')),
+        );
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final panorama = _session.panoramaPath;
+    return Scaffold(
+      appBar: AppBar(
+        title: Text('${_session.frameCount} fotografias'),
+        actions: [
+          if (panorama != null)
+            IconButton(
+              tooltip: 'Ver panorâmica',
+              icon: const Icon(Icons.panorama),
+              onPressed: _generating || _deleting
+                  ? null
+                  : () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => SpherePanoramaViewer(
+                          image: FileImage(File(panorama)),
+                        ),
+                      ),
+                    ),
+            ),
           IconButton(
-            tooltip: 'Ver panorâmica',
-            icon: const Icon(Icons.panorama),
-            onPressed: () => Navigator.of(context).push(
-              MaterialPageRoute<void>(
-                builder: (_) => SpherePanoramaViewer(
-                  image: FileImage(File(session.panoramaPath!)),
+            tooltip: 'Apagar sessão',
+            icon: const Icon(Icons.delete_outline),
+            onPressed: _generating || _deleting ? null : _deleteSession,
+          ),
+        ],
+      ),
+      body: Column(
+        children: [
+          if (panorama == null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+              child: SizedBox(
+                width: double.infinity,
+                child: FilledButton.icon(
+                  onPressed: _generating || _deleting
+                      ? null
+                      : _generatePanorama,
+                  icon: _generating
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.auto_awesome),
+                  label: Text(
+                    _generating ? 'Gerando panorama…' : 'Gerar panorama',
+                  ),
                 ),
               ),
             ),
+          Expanded(
+            child: GridView.builder(
+              padding: const EdgeInsets.all(8),
+              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: 2,
+                crossAxisSpacing: 8,
+                mainAxisSpacing: 8,
+              ),
+              itemCount: _session.framePaths.length,
+              itemBuilder: (context, index) {
+                final path = _session.framePaths[index];
+                return InkWell(
+                  onTap: () => showDialog<void>(
+                    context: context,
+                    builder: (_) => Dialog(
+                      child: InteractiveViewer(child: Image.file(File(path))),
+                    ),
+                  ),
+                  child: Image.file(File(path), fit: BoxFit.cover),
+                );
+              },
+            ),
           ),
-      ],
-    ),
-    body: GridView.builder(
-      padding: const EdgeInsets.all(8),
-      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: 2,
-        crossAxisSpacing: 8,
-        mainAxisSpacing: 8,
+        ],
       ),
-      itemCount: session.framePaths.length,
-      itemBuilder: (context, index) {
-        final path = session.framePaths[index];
-        return InkWell(
-          onTap: () => showDialog<void>(
-            context: context,
-            builder: (_) =>
-                Dialog(child: InteractiveViewer(child: Image.file(File(path)))),
-          ),
-          child: Image.file(File(path), fit: BoxFit.cover),
-        );
-      },
-    ),
-  );
+    );
+  }
 }
