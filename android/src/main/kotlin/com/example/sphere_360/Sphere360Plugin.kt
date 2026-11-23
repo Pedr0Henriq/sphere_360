@@ -21,6 +21,8 @@ class Sphere360Plugin :
 
     private lateinit var panoramaGenerator: SpherePanoramaGenerator
 
+    private lateinit var captureVisualValidation: CaptureVisualValidation
+
     override fun onAttachedToEngine(
         binding: FlutterPlugin.FlutterPluginBinding
     ) {
@@ -30,6 +32,8 @@ class Sphere360Plugin :
         )
 
         panoramaGenerator = SpherePanoramaGenerator()
+
+        captureVisualValidation = CaptureVisualValidation()
 
         // Comunicação de chamadas pontuais.
         methodChannel = MethodChannel(
@@ -143,6 +147,10 @@ class Sphere360Plugin :
                 panoramaGenerator.generate(sessionDirectory, result)
             }
 
+            "validateCaptureOverlap" -> {
+                captureVisualValidation.validate(call, result)
+            }
+
             else -> {
                 result.notImplemented()
             }
@@ -159,6 +167,8 @@ class Sphere360Plugin :
         camera2Controller.dispose()
 
         panoramaGenerator.dispose()
+
+        captureVisualValidation.dispose()
 
         methodChannel.setMethodCallHandler(null)
 

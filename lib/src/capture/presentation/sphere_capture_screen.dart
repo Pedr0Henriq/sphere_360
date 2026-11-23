@@ -11,6 +11,7 @@ import '../../orientation/sphere_orientation_history.dart';
 import '../guidance/sphere_capture_guide.dart';
 import '../guidance/sphere_capture_stability.dart';
 import '../coverage/sphere_capture_coverage_report.dart';
+import '../validation/sphere_capture_visual_validation.dart';
 import 'widgets/sphere_coverage_panel.dart';
 import '../../camera/models/camera_optics.dart';
 
@@ -33,6 +34,7 @@ class SphereCaptureScreen extends StatefulWidget {
   final String? camera2CameraId;
   final SphereCameraOption? cameraOption;
   final SphereCaptureStabilityConfig stabilityConfig;
+  final bool visualValidationEnabled;
 
   const SphereCaptureScreen({
     super.key,
@@ -42,6 +44,7 @@ class SphereCaptureScreen extends StatefulWidget {
     this.camera2CameraId,
     this.cameraOption,
     this.stabilityConfig = const SphereCaptureStabilityConfig(),
+    this.visualValidationEnabled = kDebugMode,
   });
 
   @override
@@ -85,6 +88,8 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
   bool _isFinishing = false;
   String _capturePlanId = 'fov';
   String? _finishingMessage;
+  SphereVisualValidationReport? _visualValidationReport;
+  bool _visualValidationInProgress = false;
 
   String? _error;
 
@@ -558,19 +563,16 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
 
     final direction = SphereCameraDirection.fromOrientation(orientation);
 
-    // A produção usa exclusivamente a distribuição derivada do FOV da lente.
-    // Não existe limite artificial de fotos: uma lente mais estreita gera mais
-    // alvos naturalmente para manter a sobreposição desejada.
-    final guide = SphereCaptureGuide.fromCameraFov(
+    // A captura de produção usa a distribuição estruturada fixa de 16 alvos.
+    // O FOV continua sendo obtido da câmera e persistido para o stitching,
+    // mas não altera a quantidade de fotografias nesta versão do fluxo.
+    final guide = SphereCaptureGuide.fromStructured16(
       initialHeading: direction.heading,
-      horizontalFov: horizontalFov,
-      verticalFov: verticalFov,
-      desiredOverlap: 0.35,
     );
 
     if (kDebugMode) {
       debugPrint(
-        '[Sphere360] Plano automático baseado no FOV; '
+        '[Sphere360] Plano fixo structured16; '
         '${guide.targets.length} fotos; FOV '
         '${horizontalFov.toStringAsFixed(2)}° x '
         '${verticalFov.toStringAsFixed(2)}°',
@@ -582,7 +584,7 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
       _activeTarget = guide
           .nearest(direction, orientation: orientation)
           ?.target;
-      _capturePlanId = 'fov';
+      _capturePlanId = 'structured16';
       _alignedSinceNanos = null;
       _captureReadiness = SphereCaptureReadiness.misaligned;
       _nextAllowedCaptureAtNanos = 0;
@@ -722,6 +724,39 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
             fontWeight: FontWeight.bold,
           ),
         ),
+
+        if (_visualValidationInProgress)
+          const Padding(
+            padding: EdgeInsets.only(top: 6),
+            child: Text(
+              'Analisando sobreposição…',
+              style: TextStyle(color: Colors.white70, fontSize: 12),
+            ),
+          )
+        else if (_visualValidationReport != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Text(
+              switch (_visualValidationReport!.status) {
+                SphereVisualValidationStatus.compatible =>
+                  'Sobreposição visual validada',
+                SphereVisualValidationStatus.potentialMisalignment =>
+                  'Possível desalinhamento com vizinhas',
+                SphereVisualValidationStatus.inconclusive =>
+                  'Sobreposição inconclusiva',
+              },
+              style: TextStyle(
+                color: switch (_visualValidationReport!.status) {
+                  SphereVisualValidationStatus.compatible =>
+                    Colors.greenAccent,
+                  SphereVisualValidationStatus.potentialMisalignment =>
+                    Colors.orangeAccent,
+                  SphereVisualValidationStatus.inconclusive => Colors.white70,
+                },
+                fontSize: 12,
+              ),
+            ),
+          ),
 
         if (!aligned)
           Text(
@@ -928,6 +963,12 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
 
       debugPrint('[Sphere360] Foto salva: ${savedImage.path}');
 
+      // A análise é experimental, não bloqueia o próximo alvo e roda no
+      // executor nativo. A captura e seus metadados permanecem inalterados.
+      if (widget.visualValidationEnabled && kDebugMode && _frames.length > 1) {
+        unawaited(_validateVisualOverlap());
+      }
+
       debugPrint(
         '[Sphere360] Progresso: '
         '${_guide?.capturedCount}/${_guide?.totalCount}',
@@ -945,6 +986,57 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
           _isCapturing = false;
         });
       }
+    }
+  }
+
+  Future<void> _validateVisualOverlap() async {
+    if (_visualValidationInProgress || _frames.length < 2) return;
+    final horizontalFov = _captureHorizontalFov;
+    final verticalFov = _captureVerticalFov;
+    if (horizontalFov == null || verticalFov == null) return;
+
+    final frameSnapshot = List<SphereCapturedFrame>.of(_frames);
+    final directory = await const SphereSessionStore().sessionDirectoryPath(
+      _sessionId,
+    );
+    if (!mounted) return;
+    setState(() => _visualValidationInProgress = true);
+
+    try {
+      final report = await SphereCaptureVisualValidationService().validate(
+        sessionDirectory: directory,
+        frameId: 'frame_${frameSnapshot.length}',
+        horizontalFov: horizontalFov,
+        verticalFov: verticalFov,
+        frames: [
+          for (var index = 0; index < frameSnapshot.length; index++)
+            {
+              'frameId': 'frame_${index + 1}',
+              'path': frameSnapshot[index].path,
+              'orientation': frameSnapshot[index].orientation == null
+                  ? null
+                  : {
+                      'w': frameSnapshot[index].orientation!.w,
+                      'x': frameSnapshot[index].orientation!.x,
+                      'y': frameSnapshot[index].orientation!.y,
+                      'z': frameSnapshot[index].orientation!.z,
+                    },
+            },
+        ],
+      );
+      if (mounted) setState(() => _visualValidationReport = report);
+      if (kDebugMode) {
+        debugPrint(
+          '[Sphere360][VisualValidation] ${report.frameId}: '
+          '${report.status.name} (${report.pairs.length} pares, '
+          '${report.elapsedMilliseconds} ms)',
+        );
+      }
+    } catch (error, stackTrace) {
+      debugPrint('[Sphere360][VisualValidation] inconclusive: $error');
+      debugPrintStack(stackTrace: stackTrace);
+    } finally {
+      if (mounted) setState(() => _visualValidationInProgress = false);
     }
   }
 
