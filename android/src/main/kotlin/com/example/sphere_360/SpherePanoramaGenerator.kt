@@ -29,12 +29,44 @@ internal class SpherePanoramaGenerator {
     private val executor: ExecutorService = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    fun generate(sessionDirectoryPath: String, result: MethodChannel.Result) {
+    fun generate(
+        sessionDirectoryPath: String,
+        strategyId: String?,
+        result: MethodChannel.Result,
+    ) {
         executor.execute {
+            val sessionDirectory = File(sessionDirectoryPath)
+            val generatedNames = listOf(
+                "panorama.jpg",
+                "panorama_blend.jpg",
+                "panorama_max.jpg",
+                "panorama_reference_sem_pdi.jpg",
+                "panorama_reference_pdi.jpg",
+                "composition_report.json",
+                "panorama_report.json",
+            )
+            val backups = generatedNames.mapNotNull { name ->
+                val original = File(sessionDirectory, name)
+                if (!original.isFile) return@mapNotNull null
+                val backup = File(sessionDirectory, ".${name}.previous")
+                original.copyTo(backup, overwrite = true)
+                original to backup
+            }
             try {
-                val generated = generateInternal(File(sessionDirectoryPath))
+                val generated = generateInternal(
+                    sessionDirectory,
+                    SphereCompositionStrategy.resolve(strategyId),
+                )
+                backups.forEach { (_, backup) -> backup.delete() }
                 mainHandler.post { result.success(generated) }
             } catch (error: Throwable) {
+                // Uma regeneração que falhe não deixa uma panorâmica parcial
+                // no lugar da versão anterior.
+                generatedNames.forEach { name -> File(sessionDirectory, name).delete() }
+                backups.forEach { (original, backup) ->
+                    if (backup.isFile) backup.copyTo(original, overwrite = true)
+                    backup.delete()
+                }
                 mainHandler.post {
                     result.error(
                         "PANORAMA_GENERATION_ERROR",
@@ -50,7 +82,21 @@ internal class SpherePanoramaGenerator {
         executor.shutdownNow()
     }
 
-    private fun generateInternal(sessionDirectory: File): Map<String, Any> {
+    private fun generateInternal(
+        sessionDirectory: File,
+        resolution: SphereCompositionStrategy.Resolution,
+    ): Map<String, Any> = SphereReferencePanoramaGenerator().generate(
+        sessionDirectory,
+        resolution.requested,
+    )
+
+    // Mantido apenas para comparação/rollback local; não é chamado pelo
+    // processamento normal da aplicação.
+    @Suppress("UNUSED_PARAMETER")
+    private fun generateLegacyInternal(
+        sessionDirectory: File,
+        resolution: SphereCompositionStrategy.Resolution,
+    ): Map<String, Any> {
         require(sessionDirectory.isDirectory) { "Diretório da sessão não encontrado." }
         val manifestFile = File(sessionDirectory, "session.json")
         require(manifestFile.isFile) { "session.json não encontrado." }
@@ -154,6 +200,7 @@ internal class SpherePanoramaGenerator {
         }
 
         val panorama = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val panoramaBlend = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val panoramaMax = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val mask = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val overlapMap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
@@ -216,7 +263,16 @@ internal class SpherePanoramaGenerator {
             disagreementMax = max(disagreementMax, disagreement)
             disagreementPixels[index] = Color.rgb(disagreement, 0, 0)
         }
-        panorama.setPixels(outputPixels, 0, width, 0, 0, width, height)
+        val seamComposition = SphereSeamComposer.compose(
+            maxPixels = maxOutputPixels,
+            blendPixels = outputPixels,
+            sourceIndices = sourceIndices,
+            width = width,
+            height = height,
+            strategy = resolution.executed,
+        )
+        panorama.setPixels(seamComposition.pixels, 0, width, 0, 0, width, height)
+        panoramaBlend.setPixels(outputPixels, 0, width, 0, 0, width, height)
         panoramaMax.setPixels(maxOutputPixels, 0, width, 0, 0, width, height)
         mask.setPixels(maskPixels, 0, width, 0, 0, width, height)
         overlapMap.setPixels(overlapPixels, 0, width, 0, 0, width, height)
@@ -226,6 +282,7 @@ internal class SpherePanoramaGenerator {
 
         val panoramaFile = File(sessionDirectory, "panorama.jpg")
         val blendFile = File(sessionDirectory, "panorama_blend.jpg")
+        val maxFeatherFile = File(sessionDirectory, "panorama_max_feather.jpg")
         val maskFile = File(sessionDirectory, "coverage_mask.png")
         val overlapFile = File(sessionDirectory, "overlap_map.png")
         val maxFile = File(sessionDirectory, "panorama_max.jpg")
@@ -233,7 +290,8 @@ internal class SpherePanoramaGenerator {
         val sourceIndexFile = File(sessionDirectory, "source_index_map.png")
         val disagreementFile = File(sessionDirectory, "disagreement_heatmap.png")
         panoramaFile.outputStream().use { panorama.compress(Bitmap.CompressFormat.JPEG, 92, it) }
-        blendFile.outputStream().use { panorama.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+        maxFeatherFile.outputStream().use { panorama.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+        blendFile.outputStream().use { panoramaBlend.compress(Bitmap.CompressFormat.JPEG, 92, it) }
         maxFile.outputStream().use { panoramaMax.compress(Bitmap.CompressFormat.JPEG, 92, it) }
         maskFile.outputStream().use { mask.compress(Bitmap.CompressFormat.PNG, 100, it) }
         overlapFile.outputStream().use { overlapMap.compress(Bitmap.CompressFormat.PNG, 100, it) }
@@ -241,6 +299,7 @@ internal class SpherePanoramaGenerator {
         sourceIndexFile.outputStream().use { sourceIndexMap.compress(Bitmap.CompressFormat.PNG, 100, it) }
         disagreementFile.outputStream().use { disagreementMap.compress(Bitmap.CompressFormat.PNG, 100, it) }
         panorama.recycle()
+        panoramaBlend.recycle()
         panoramaMax.recycle()
         mask.recycle()
         overlapMap.recycle()
@@ -260,9 +319,21 @@ internal class SpherePanoramaGenerator {
             .put("projectedPixelPercent", coveragePercent)
             .put("uncoveredPixelPercent", 100.0 - coveragePercent)
             .put("maxOverlap", maxOverlap)
-            .put("composition", "blend_and_max")
+            .put("composition", resolution.executed.name)
+            .put("requestedComposition", resolution.requested)
+            .put("executedComposition", resolution.executed.name)
+            .put("fallbackUsed", resolution.fallbackUsed)
+            .put("fallbackReason", resolution.fallbackReason)
+            .put("seamPixels", seamComposition.seamPixels)
+            .put("featherPixels", seamComposition.featherPixels)
+            .put("pixelsModified", seamComposition.pixelsModified)
+            .put("invalidPixels", seamComposition.invalidPixels)
+            .put("artificiallyDarkenedPixels", seamComposition.artificiallyDarkenedPixels)
+            .put("meanBlendDistanceRgb", seamComposition.meanBlendDistanceRgb)
+            .put("meanBlendDistanceUnit", "euclidean_rgb_0_441.6729559")
             .put("blendPath", blendFile.path)
             .put("panoramaBlendPath", blendFile.path)
+            .put("maxFeatherPath", maxFeatherFile.path)
             .put("maxPath", maxFile.path)
             .put("sourceIndexMapPath", sourceIndexFile.path)
             .put("contributionCountPath", contributionFile.path)
@@ -272,6 +343,7 @@ internal class SpherePanoramaGenerator {
             .put("warnings", warnings)
         val reportFile = File(sessionDirectory, "panorama_report.json")
         reportFile.writeText(report.toString(2))
+        File(sessionDirectory, "composition_report.json").writeText(report.toString(2))
 
         return mapOf(
             "path" to panoramaFile.path,
