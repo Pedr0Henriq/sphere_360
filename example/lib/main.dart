@@ -320,7 +320,7 @@ class _SessionGalleryScreenState extends State<SessionGalleryScreen> {
       ),
       body: Column(
         children: [
-          if (panorama == null)
+          if (_session.framePaths.isNotEmpty)
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
               child: SizedBox(
@@ -337,7 +337,11 @@ class _SessionGalleryScreenState extends State<SessionGalleryScreen> {
                         )
                       : const Icon(Icons.auto_awesome),
                   label: Text(
-                    _generating ? 'Gerando panorama…' : 'Gerar panorama',
+                    _generating
+                        ? 'Gerando panorama…'
+                        : panorama == null
+                        ? 'Gerar panorama'
+                        : 'Regenerar panorama',
                   ),
                 ),
               ),

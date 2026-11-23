@@ -137,6 +137,7 @@ class Sphere360Plugin :
             "generatePanorama" -> {
                 val sessionDirectory = call.argument<String>("sessionDirectory")
                 val strategy = call.argument<String>("strategy")
+                val poseRefinement = call.argument<String>("poseRefinement")
                 if (sessionDirectory.isNullOrBlank()) {
                     result.error(
                         "INVALID_SESSION_DIRECTORY",
@@ -145,7 +146,7 @@ class Sphere360Plugin :
                     )
                     return
                 }
-                panoramaGenerator.generate(sessionDirectory, strategy, result)
+                panoramaGenerator.generate(sessionDirectory, strategy, poseRefinement, result)
             }
 
             "validateCaptureOverlap" -> {

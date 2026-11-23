@@ -32,6 +32,7 @@ internal class SpherePanoramaGenerator {
     fun generate(
         sessionDirectoryPath: String,
         strategyId: String?,
+        poseRefinementId: String?,
         result: MethodChannel.Result,
     ) {
         executor.execute {
@@ -56,6 +57,7 @@ internal class SpherePanoramaGenerator {
                 val generated = generateInternal(
                     sessionDirectory,
                     SphereCompositionStrategy.resolve(strategyId),
+                    SpherePoseRefinementMode.parse(poseRefinementId),
                 )
                 backups.forEach { (_, backup) -> backup.delete() }
                 mainHandler.post { result.success(generated) }
@@ -85,9 +87,11 @@ internal class SpherePanoramaGenerator {
     private fun generateInternal(
         sessionDirectory: File,
         resolution: SphereCompositionStrategy.Resolution,
+        poseRefinementMode: SpherePoseRefinementMode,
     ): Map<String, Any> = SphereReferencePanoramaGenerator().generate(
         sessionDirectory,
         resolution.requested,
+        poseRefinementMode,
     )
 
     // Mantido apenas para comparação/rollback local; não é chamado pelo

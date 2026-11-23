@@ -1,0 +1,321 @@
+package com.example.sphere_360
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
+import org.opencv.android.OpenCVLoader
+import org.opencv.android.Utils
+import org.opencv.core.Core
+import org.opencv.core.Mat
+import org.opencv.core.MatOfDMatch
+import org.opencv.core.MatOfKeyPoint
+import org.opencv.features2d.DescriptorMatcher
+import org.opencv.features2d.ORB
+import org.opencv.imgproc.Imgproc
+import java.io.File
+import kotlin.math.acos
+import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+/** A/B switch for the geometric stage only. The default is deliberately safe. */
+internal enum class SpherePoseRefinementMode {
+    DISABLED,
+    VISUAL_REFINEMENT;
+
+    companion object {
+        fun parse(value: String?): SpherePoseRefinementMode = when (
+            value?.trim()?.uppercase()
+        ) {
+            VISUAL_REFINEMENT.name, "POSE_REFINEMENT_VISUAL" -> VISUAL_REFINEMENT
+            else -> DISABLED
+        }
+    }
+}
+
+/**
+ * Visual pose refinement isolated from the reference compositor.
+ *
+ * Coordinates intentionally match SphereReferencePanoramaGenerator: the JSON
+ * quaternion is wxyz and maps camera vectors to world vectors; the renderer
+ * uses its conjugate for world-to-camera projection and the optical axis is -Z.
+ */
+internal class SpherePoseRefiner(
+    private val config: Config = Config(),
+) {
+    data class Config(
+        val featureLongEdge: Int = 512,
+        val maxFeatures: Int = 1500,
+        val ratioTest: Float = .80f,
+        val minMatches: Int = 16,
+        val minInliers: Int = 12,
+        val ransacThresholdDegrees: Double = 2.0,
+        val maxSensorDeviationDegrees: Double = 6.0,
+        val maxCorrectionDegrees: Double = 5.0,
+        val minPairCoverageSamples: Int = 10,
+        val maxEdgesPerFrame: Int = 5,
+        val iterations: Int = 8,
+        val sensorRegularization: Double = .08,
+    )
+
+    data class Intrinsics(val fx: Double, val fy: Double, val cx: Double, val cy: Double)
+    data class InputFrame(val path: File, val quaternion: Quaternion, val intrinsics: Intrinsics)
+    data class FrameReport(val index: Int, val correctionDegrees: Double, val matches: Int, val inliers: Int, val accepted: Boolean)
+    data class Result(
+        val quaternions: List<Quaternion>,
+        val pairsEvaluated: Int,
+        val pairsAccepted: Int,
+        val matchesTotal: Int,
+        val inliersTotal: Int,
+        val reprojectionBeforePx: Double?,
+        val reprojectionAfterPx: Double?,
+        val frameReports: List<FrameReport>,
+        val elapsedMs: Long,
+        val status: String,
+        val fallbackReason: String?,
+        val strategy: String = "ORB_BRUTEFORCE_HAMMING_RATIO_RANSAC_ROTATION_GAUSS_SEIDEL",
+    )
+
+    fun refine(frames: List<InputFrame>, mode: SpherePoseRefinementMode): Result {
+        val start = System.nanoTime()
+        val original = frames.map { it.quaternion.normalized() }
+        fun fallback(reason: String, status: String = "FALLBACK") = Result(
+            original, 0, 0, 0, 0, null, null,
+            original.indices.map { FrameReport(it, 0.0, 0, 0, false) },
+            (System.nanoTime() - start) / 1_000_000, status, reason,
+        )
+        if (mode == SpherePoseRefinementMode.DISABLED) return fallback("mode_disabled", "DISABLED")
+        if (frames.size < 2) return fallback("fewer_than_two_frames")
+        if (!OpenCVLoader.initLocal()) return fallback("opencv_native_initialization_failed")
+
+        val candidates = overlapCandidates(frames)
+        if (candidates.isEmpty()) return fallback("no_geometric_overlap_pairs")
+        val orb = ORB.create(config.maxFeatures, 1.2f, 8, 31, 0, 2, ORB.HARRIS_SCORE, 31, 20)
+        val features = ArrayList<Features>(frames.size)
+        try {
+            frames.forEach { features += extract(it, orb) }
+            val matcher = DescriptorMatcher.create(DescriptorMatcher.BRUTEFORCE_HAMMING)
+            val edges = ArrayList<Edge>()
+            var totalMatches = 0
+            var totalInliers = 0
+            var beforeError = 0.0
+            var afterError = 0.0
+            var errorCount = 0
+            val observations = ArrayList<Observation>()
+            for ((i, j) in candidates) {
+                val matches = match(features[i], features[j], matcher)
+                totalMatches += matches.size
+                if (matches.size < config.minMatches) continue
+                val estimate = estimateRotation(
+                    matches.map { features[i].bearings[it.first] },
+                    matches.map { features[j].bearings[it.second] },
+                    i * 1009 + j,
+                ) ?: continue
+                val sensorRelative = original[j].conjugate().multiply(original[i])
+                if (angle(estimate.rotation, sensorRelative) > Math.toRadians(config.maxSensorDeviationDegrees)) continue
+                if (estimate.inliers.size < config.minInliers) continue
+                edges += Edge(i, j, estimate.rotation, estimate.inliers.size, matches.size)
+                totalInliers += estimate.inliers.size
+                estimate.inliers.forEach { k ->
+                    val a = features[i].bearings[matches[k].first]
+                    val b = features[j].bearings[matches[k].second]
+                    beforeError += pixelError(a, b, sensorRelative, frames[i], frames[j])
+                    observations += Observation(i, j, a, b)
+                    errorCount++
+                }
+            }
+            if (edges.isEmpty()) return fallback("no_pair_passed_match_inlier_or_sensor_consistency")
+            val refined = optimize(original, edges)
+            observations.forEach { observation ->
+                val relative = refined[observation.to].conjugate().multiply(refined[observation.from])
+                afterError += pixelError(
+                    observation.fromBearing,
+                    observation.toBearing,
+                    relative,
+                    frames[observation.from],
+                    frames[observation.to],
+                )
+            }
+            if (errorCount == 0 || afterError > beforeError * .995) {
+                return fallback("global_reprojection_error_did_not_improve")
+            }
+            val reports = refined.indices.map { index ->
+                val correction = Math.toDegrees(angle(refined[index], original[index]))
+                FrameReport(index, correction, edges.filter { it.from == index || it.to == index }.sumOf { it.matches }, edges.filter { it.from == index || it.to == index }.sumOf { it.weight }, correction <= config.maxCorrectionDegrees)
+            }
+            if (reports.any { !it.accepted } || refined.indices.any { index ->
+                    angle(refined[index], original[index]) > Math.toRadians(config.maxCorrectionDegrees)
+                }) {
+                return fallback("rotation_correction_exceeded_configured_limit")
+            }
+            return Result(
+                refined, candidates.size, edges.size, totalMatches, totalInliers,
+                if (errorCount == 0) null else beforeError / errorCount,
+                if (errorCount == 0) null else afterError / errorCount,
+                reports, (System.nanoTime() - start) / 1_000_000, "SUCCESS", null,
+            )
+        } catch (t: Throwable) {
+            return fallback("exception:${t.javaClass.simpleName}:${t.message ?: "unknown"}")
+        } finally {
+            features.forEach { it.release() }
+            orb.clear()
+        }
+    }
+
+    // Kept separate so tests can exercise the graph acceptance without images.
+    internal fun optimizeForTest(original: List<Quaternion>, edges: List<RelativeConstraint>): List<Quaternion> =
+        optimize(original, edges.map { Edge(it.from, it.to, it.rotation, it.weight) })
+
+    internal fun angleForTest(a: Quaternion, b: Quaternion): Double = Math.toDegrees(angle(a, b))
+
+    data class RelativeConstraint(val from: Int, val to: Int, val rotation: Quaternion, val weight: Int = 1)
+
+    private data class Features(val bearings: List<Vec>, val descriptors: Mat, val meanLuma: Double) {
+        fun release() = descriptors.release()
+    }
+    private data class Edge(val from: Int, val to: Int, val rotation: Quaternion, val weight: Int, val matches: Int = weight)
+    private data class Estimate(val rotation: Quaternion, val inliers: List<Int>)
+    private data class Observation(val from: Int, val to: Int, val fromBearing: Vec, val toBearing: Vec)
+
+    private fun extract(frame: InputFrame, orb: ORB): Features {
+        val bitmap = oriented(frame.path)
+        val small = Bitmap.createScaledBitmap(bitmap, max(2, bitmap.width * config.featureLongEdge / max(bitmap.width, bitmap.height)), max(2, bitmap.height * config.featureLongEdge / max(bitmap.width, bitmap.height)), true)
+        val mat = Mat(); val gray = Mat(); val keypoints = MatOfKeyPoint(); val descriptors = Mat()
+        try {
+            Utils.bitmapToMat(small, mat)
+            Imgproc.cvtColor(mat, gray, Imgproc.COLOR_RGBA2GRAY)
+            orb.detectAndCompute(gray, Mat(), keypoints, descriptors)
+            val sx = bitmap.width.toDouble() / small.width; val sy = bitmap.height.toDouble() / small.height
+            val bearings = keypoints.toArray().map { kp ->
+                val u = kp.pt.x * sx; val v = kp.pt.y * sy
+                val x = (u - frame.intrinsics.cx) / frame.intrinsics.fx
+                val y = -(v - frame.intrinsics.cy) / frame.intrinsics.fy
+                // Sphere360's renderer uses the rear-camera optical axis -Z:
+                // u=cx+fx*x/-z and v=cy-fy*y/-z. The reference app uses +Z,
+                // so its bearing sign must not be copied here.
+                Vec(x, y, -1.0).normalized()
+            }
+            return Features(bearings, descriptors.clone(), Core.mean(gray).`val`[0])
+        } finally {
+            bitmap.recycle(); small.recycle(); mat.release(); gray.release(); keypoints.release(); descriptors.release()
+        }
+    }
+
+    private fun match(a: Features, b: Features, matcher: DescriptorMatcher): List<Pair<Int, Int>> {
+        if (a.descriptors.empty() || b.descriptors.empty()) return emptyList()
+        val knn = ArrayList<MatOfDMatch>()
+        try {
+            matcher.knnMatch(a.descriptors, b.descriptors, knn, 2)
+            return knn.mapNotNull { m -> m.toArray().takeIf { it.size >= 2 }?.let { if (it[0].distance < config.ratioTest * it[1].distance) it[0].queryIdx to it[0].trainIdx else null } }
+        } finally { knn.forEach { it.release() } }
+    }
+
+    /** Coverage is measured by projected spherical samples, not center angle. */
+    private fun overlapCandidates(frames: List<InputFrame>): List<Pair<Int, Int>> {
+        val counts = Array(frames.size) { IntArray(frames.size) }
+        for (y in 0 until 36) for (x in 0 until 72) {
+            val lon = 2.0 * Math.PI * (x + .5) / 72 - Math.PI; val lat = Math.PI / 2 - Math.PI * (y + .5) / 36
+            val d = Vec(cos(lat) * cos(lon), cos(lat) * sin(lon), sin(lat))
+            val valid = frames.indices.filter { projects(frames[it], d) }
+            for (a in valid.indices) for (b in a + 1 until valid.size) counts[valid[a]][valid[b]]++
+        }
+        return buildList {
+            for (i in frames.indices) {
+                val neighbours = frames.indices.filter { it > i && counts[i][it] >= config.minPairCoverageSamples }.sortedByDescending { counts[i][it] }.take(config.maxEdgesPerFrame)
+                neighbours.forEach { add(i to it) }
+            }
+        }
+    }
+
+    private fun projects(frame: InputFrame, world: Vec): Boolean {
+        val local = frame.quaternion.conjugate().rotate(world)
+        if (-local.z <= 1e-6) return false
+        val u = frame.intrinsics.cx + frame.intrinsics.fx * local.x / -local.z
+        val v = frame.intrinsics.cy - frame.intrinsics.fy * local.y / -local.z
+        return u in 0.0..(frame.intrinsics.cx * 2.0) && v in 0.0..(frame.intrinsics.cy * 2.0)
+    }
+
+    private fun estimateRotation(from: List<Vec>, to: List<Vec>, seed: Int): Estimate? {
+        if (from.size != to.size || from.size < 3) return null
+        val random = java.util.Random(seed.toLong()); var best: Quaternion? = null; var bestInliers = emptyList<Int>()
+        repeat(240) {
+            val chosen = IntArray(3) { random.nextInt(from.size) }.toSet()
+            if (chosen.size < 3) return@repeat
+            val candidate = wahba(chosen.map { from[it] }, chosen.map { to[it] })
+            val inliers = from.indices.filter { angularResidual(candidate.rotate(from[it]), to[it]) <= Math.toRadians(config.ransacThresholdDegrees) }
+            if (inliers.size > bestInliers.size) { best = candidate; bestInliers = inliers }
+        }
+        val q = best ?: return null
+        if (bestInliers.size < config.minInliers) return null
+        return Estimate(wahba(bestInliers.map { from[it] }, bestInliers.map { to[it] }), bestInliers)
+    }
+
+    /** Horn/Davenport power iteration for the proper rotation mapping a→b. */
+    private fun wahba(from: List<Vec>, to: List<Vec>): Quaternion {
+        val s = Array(3) { DoubleArray(3) }
+        from.indices.forEach { i ->
+            val a = from[i]; val b = to[i]
+            s[0][0] += b.x*a.x; s[0][1] += b.x*a.y; s[0][2] += b.x*a.z
+            s[1][0] += b.y*a.x; s[1][1] += b.y*a.y; s[1][2] += b.y*a.z
+            s[2][0] += b.z*a.x; s[2][1] += b.z*a.y; s[2][2] += b.z*a.z
+        }
+        val tr = s[0][0] + s[1][1] + s[2][2]
+        val n = arrayOf(
+            doubleArrayOf(tr, s[1][2]-s[2][1], s[2][0]-s[0][2], s[0][1]-s[1][0]),
+            doubleArrayOf(s[1][2]-s[2][1], s[0][0]-s[1][1]-s[2][2], s[0][1]+s[1][0], s[0][2]+s[2][0]),
+            doubleArrayOf(s[2][0]-s[0][2], s[0][1]+s[1][0], -s[0][0]+s[1][1]-s[2][2], s[1][2]+s[2][1]),
+            doubleArrayOf(s[0][1]-s[1][0], s[0][2]+s[2][0], s[1][2]+s[2][1], -s[0][0]-s[1][1]+s[2][2]),
+        )
+        var q = doubleArrayOf(1.0, 0.0, 0.0, 0.0)
+        repeat(24) { q = DoubleArray(4) { r -> (0..3).sumOf { c -> n[r][c] * q[c] } }.let { normalize(it) } }
+        return Quaternion(q[0], q[1], q[2], q[3])
+    }
+
+    private fun optimize(original: List<Quaternion>, edges: List<Edge>): List<Quaternion> {
+        val q = original.toMutableList()
+        repeat(config.iterations) {
+            edges.forEach { e ->
+                val targetTo = q[e.from].multiply(e.rotation.conjugate())
+                val alpha = (e.weight / (e.weight + 12.0)).coerceIn(.15, .75)
+                if (e.to != 0) q[e.to] = Quaternion.slerp(q[e.to], targetTo, alpha)
+                if (e.from != 0) {
+                    val targetFrom = q[e.to].multiply(e.rotation)
+                    q[e.from] = Quaternion.slerp(q[e.from], targetFrom, alpha)
+                }
+            }
+            for (i in q.indices) if (i != 0) q[i] = Quaternion.slerp(q[i], original[i], config.sensorRegularization)
+            q[0] = original[0]
+        }
+        return q.map { it.normalized() }
+    }
+
+    private fun pixelError(a: Vec, b: Vec, rotation: Quaternion, fa: InputFrame, fb: InputFrame): Double =
+        Math.toDegrees(angularResidual(rotation.rotate(a), b)) * (fa.intrinsics.fx + fb.intrinsics.fx) / 2.0 * Math.PI / 180.0
+
+    private fun angularResidual(a: Vec, b: Vec) = acos(a.normalized().dot(b.normalized()).coerceIn(-1.0, 1.0))
+    private fun angle(a: Quaternion, b: Quaternion): Double {
+        val dot = (a.w*b.w + a.x*b.x + a.y*b.y + a.z*b.z).let { kotlin.math.abs(it) }.coerceIn(-1.0, 1.0)
+        return 2.0 * acos(dot)
+    }
+    private fun normalize(v: DoubleArray): DoubleArray { val n = sqrt(v.sumOf { it * it }); return v.map { it / n }.toDoubleArray() }
+
+    internal data class Vec(val x: Double, val y: Double, val z: Double) {
+        fun normalized(): Vec { val n = sqrt(x*x+y*y+z*z); return Vec(x/n,y/n,z/n) }
+        fun dot(o: Vec) = x*o.x+y*o.y+z*o.z
+    }
+
+    internal data class Quaternion(val w: Double, val x: Double, val y: Double, val z: Double) {
+        fun normalized(): Quaternion { val n=sqrt(w*w+x*x+y*y+z*z); return Quaternion(w/n,x/n,y/n,z/n) }
+        fun conjugate() = Quaternion(w,-x,-y,-z)
+        fun multiply(o: Quaternion) = Quaternion(w*o.w-x*o.x-y*o.y-z*o.z,w*o.x+x*o.w+y*o.z-z*o.y,w*o.y-x*o.z+y*o.w+z*o.x,w*o.z+x*o.y-y*o.x+z*o.w).normalized()
+        fun rotate(v: Vec): Vec { val t=Vec(2*(y*v.z-z*v.y),2*(z*v.x-x*v.z),2*(x*v.y-y*v.x)); return Vec(v.x+w*t.x+y*t.z-z*t.y,v.y+w*t.y+z*t.x-x*t.z,v.z+w*t.z+x*t.y-y*t.x) }
+        companion object {
+            fun slerp(a: Quaternion, b: Quaternion, t: Double): Quaternion { var q=b; var d=a.w*b.w+a.x*b.x+a.y*b.y+a.z*b.z; if(d<0){q=Quaternion(-b.w,-b.x,-b.y,-b.z);d=-d}; if(d>.9995)return Quaternion(a.w+(q.w-a.w)*t,a.x+(q.x-a.x)*t,a.y+(q.y-a.y)*t,a.z+(q.z-a.z)*t).normalized(); val th=acos(d); val s=sin(th); return Quaternion((a.w*sin((1-t)*th)+q.w*sin(t*th))/s,(a.x*sin((1-t)*th)+q.x*sin(t*th))/s,(a.y*sin((1-t)*th)+q.y*sin(t*th))/s,(a.z*sin((1-t)*th)+q.z*sin(t*th))/s) }
+        }
+    }
+
+    private fun oriented(file: File): Bitmap { val source=BitmapFactory.decodeFile(file.path) ?: error("decode failed: ${file.path}"); val exif=ExifInterface(file.path); val m=Matrix(); when(exif.getAttributeInt(ExifInterface.TAG_ORIENTATION,ExifInterface.ORIENTATION_NORMAL)){ExifInterface.ORIENTATION_ROTATE_90->m.postRotate(90f);ExifInterface.ORIENTATION_ROTATE_180->m.postRotate(180f);ExifInterface.ORIENTATION_ROTATE_270->m.postRotate(270f)}; if(m.isIdentity)return source; val out=Bitmap.createBitmap(source,0,0,source.width,source.height,m,true); if(out!==source)source.recycle(); return out }
+}

@@ -11,10 +11,16 @@ class SpherePanoramaService {
 
   Future<SpherePanoramaResult> generate({
     required String sessionDirectory,
+    String strategy = 'KOTLIN_REFERENCE_PDI',
+    String poseRefinement = 'DISABLED',
   }) async {
     final response = await _channel.invokeMapMethod<String, dynamic>(
       'generatePanorama',
-      {'sessionDirectory': sessionDirectory},
+      {
+        'sessionDirectory': sessionDirectory,
+        'strategy': strategy,
+        'poseRefinement': poseRefinement,
+      },
     );
     if (response == null) {
       throw StateError('O Android não retornou o resultado da panorâmica.');

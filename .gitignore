@@ -32,5 +32,7 @@ migrate_working_dir/
 /build/
 /coverage/
 /tool/output/
+/tool/stitching/
 sphere_py/
 .venv-sphere360/
+codigo_algoritmo_sphere360/

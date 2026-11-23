@@ -54,10 +54,9 @@ class SphereCaptureScreen extends StatefulWidget {
 }
 
 class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
-  static const String _configuredPlan = String.fromEnvironment(
-    'SPHERE_CAPTURE_PLAN',
-    defaultValue: 'fov',
-  );
+  // guided16 é o plano padrão do aplicativo e funciona diretamente com
+  // `flutter run`.
+  static const String _configuredPlan = 'guided16';
   SphereCameraBackend? _cameraBackend;
 
   final String _sessionId = SphereSessionStore.generateSessionId();
@@ -335,8 +334,7 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
                                             .stabilityConfig
                                             .angularToleranceDegrees &&
                                     match.rollErrorDegrees != null &&
-                                    match.target.rollToleranceDegrees !=
-                                        null &&
+                                    match.target.rollToleranceDegrees != null &&
                                     match.rollErrorDegrees! >
                                         match.target.rollToleranceDegrees!
                               ? 'Corrija a inclinação'
@@ -1186,6 +1184,8 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
       final directory = await store.sessionDirectoryPath(sessionId);
       final result = await SpherePanoramaService().generate(
         sessionDirectory: directory,
+        strategy: 'KOTLIN_REFERENCE_PDI',
+        poseRefinement: 'VISUAL_REFINEMENT',
       );
       debugPrint(
         '[Sphere360][Panorama] Gerada: ${result.path} '

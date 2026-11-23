@@ -25,11 +25,15 @@ import kotlin.math.sqrt
  * adaptativa com wrap horizontal -> JPEG + GPano.
  */
 internal class SphereReferencePanoramaGenerator {
-    data class Frame(val path: File, val quaternion: Quaternion, val k: K)
+    data class Frame(val path: File, var quaternion: Quaternion, val k: K)
     data class K(val fx: Double, val fy: Double, val cx: Double, val cy: Double)
     data class LowProjection(val pixels: IntArray, val valid: BooleanArray, val score: FloatArray)
 
-    fun generate(sessionDirectory: File, requested: String): Map<String, Any> {
+    fun generate(
+        sessionDirectory: File,
+        requested: String,
+        refinementMode: SpherePoseRefinementMode = SpherePoseRefinementMode.DISABLED,
+    ): Map<String, Any> {
         require(sessionDirectory.isDirectory) { "Diretório da sessão não encontrado." }
         val manifest = JSONObject(File(sessionDirectory, "session.json").readText())
         val fovH = manifest.getDouble("horizontalFov")
@@ -52,6 +56,21 @@ internal class SphereReferencePanoramaGenerator {
             frames += Frame(path, q, k)
         }
         require(frames.isNotEmpty()) { "Nenhuma fotografia válida." }
+
+        val poseInputs = frames.map {
+            SpherePoseRefiner.InputFrame(
+                path = it.path,
+                quaternion = SpherePoseRefiner.Quaternion(it.quaternion.w, it.quaternion.x, it.quaternion.y, it.quaternion.z),
+                intrinsics = SpherePoseRefiner.Intrinsics(it.k.fx, it.k.fy, it.k.cx, it.k.cy),
+            )
+        }
+        val poseResult = SpherePoseRefiner().refine(poseInputs, refinementMode)
+        if (poseResult.status == "SUCCESS") {
+            frames.forEachIndexed { index, frame ->
+                val q = poseResult.quaternions[index]
+                frame.quaternion = Quaternion(q.w, q.x, q.y, q.z)
+            }
+        }
 
         val lowW = 1024
         val lowH = 512
@@ -117,6 +136,7 @@ internal class SphereReferencePanoramaGenerator {
             .put("pdiMaxAlpha", filtered.maxAlpha)
             .put("gpano", true)
             .put("warnings", listOf("DpSeamFinder COLOR_GRAD exato do OpenCV não está incluído; labels usam ICM determinístico compatível com a especificação de referência."))
+            .put("pose_refinement", poseReport(poseResult, refinementMode, frames.size))
         val reportFile = File(sessionDirectory, "composition_report.json")
         reportFile.writeText(report.toString(2))
         File(sessionDirectory, "panorama_report.json").writeText(report.toString(2))
@@ -126,6 +146,41 @@ internal class SphereReferencePanoramaGenerator {
             "coveragePercent" to coverage, "reportPath" to reportFile.path,
             "warnings" to listOf("DpSeamFinder COLOR_GRAD exato do OpenCV não está incluído; labels usam ICM determinístico compatível com a especificação de referência."),
         )
+    }
+
+    private fun poseReport(
+        result: SpherePoseRefiner.Result,
+        requested: SpherePoseRefinementMode,
+        frameCount: Int,
+    ): JSONObject {
+        val corrections = result.frameReports.map { it.correctionDegrees }
+        return JSONObject()
+            .put("requested_mode", requested.name)
+            .put("executed_mode", if (result.status == "SUCCESS") requested.name else "DISABLED")
+            .put("status", result.status)
+            .put("frames_total", frameCount)
+            .put("pairs_evaluated", result.pairsEvaluated)
+            .put("pairs_accepted", result.pairsAccepted)
+            .put("matches_total", result.matchesTotal)
+            .put("inliers_total", result.inliersTotal)
+            .put("mean_reprojection_error_before_px", result.reprojectionBeforePx ?: JSONObject.NULL)
+            .put("mean_reprojection_error_after_px", result.reprojectionAfterPx ?: JSONObject.NULL)
+            .put("max_rotation_correction_deg", corrections.maxOrNull() ?: JSONObject.NULL)
+            .put("mean_rotation_correction_deg", if (corrections.isEmpty()) JSONObject.NULL else corrections.average())
+            .put("processing_time_ms", result.elapsedMs)
+            .put("fallback_reason", result.fallbackReason ?: JSONObject.NULL)
+            .put("matching_strategy", result.strategy)
+            .put("optimization_strategy", "weighted_rotation_graph_gauss_seidel_sensor_regularization")
+            .put("rejection_criteria", "ratio_test,min_matches,min_inliers,RANSAC_angular_threshold,sensor_deviation_limit,max_correction_limit")
+            .put("frames", result.frameReports.map { report ->
+                mapOf(
+                    "index" to report.index,
+                    "correction_degrees" to report.correctionDegrees,
+                    "matches" to report.matches,
+                    "inliers" to report.inliers,
+                    "accepted" to report.accepted,
+                )
+            })
     }
 
     private fun project(frame: Frame, width: Int, height: Int): LowProjection {
