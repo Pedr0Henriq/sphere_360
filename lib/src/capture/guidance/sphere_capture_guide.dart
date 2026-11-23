@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import '../../orientation/sphere_orientation.dart';
+import '../planning/camera_geometry.dart';
 
 const _degrees = 180.0 / math.pi;
 const _radians = math.pi / 180.0;
@@ -62,6 +63,12 @@ class SphereCaptureTarget {
   final SphereOrientation? orientation;
   final String? sourcePlanId;
   final double? rollToleranceDegrees;
+
+  /// Unit direction in the session reference frame.
+  SphericalDirection get direction => SphericalDirection.fromHeadingElevation(
+    headingDegrees: heading,
+    elevationDegrees: elevation,
+  );
 
   const SphereCaptureTarget({
     required this.id,
@@ -179,6 +186,32 @@ class SphereCaptureGuide {
       ),
     ]);
 
+    return SphereCaptureGuide._(targets);
+  }
+
+  /// Fixed 16-shot plan used by the guided capture UI.
+  ///
+  /// Headings are relative to the heading observed when the session starts.
+  /// No roll is encoded in a target: alignment is based on the optical axis.
+  factory SphereCaptureGuide.fromGuided16({required double initialHeading}) {
+    final targets = <SphereCaptureTarget>[];
+
+    void addRing(String ring, double elevation, List<double> headings) {
+      for (var index = 0; index < headings.length; index++) {
+        targets.add(
+          SphereCaptureTarget(
+            id: 'guided16_${ring}_$index',
+            heading: (initialHeading + headings[index]) % 360,
+            elevation: elevation,
+            sourcePlanId: 'guided16',
+          ),
+        );
+      }
+    }
+
+    addRing('central', 0, const [0, 45, 90, 135, 180, 225, 270, 315]);
+    addRing('upper', 50, const [0, 90, 180, 270]);
+    addRing('lower', -50, const [45, 135, 225, 315]);
     return SphereCaptureGuide._(targets);
   }
 

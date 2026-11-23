@@ -49,7 +49,10 @@ class CaptureOverlapReport {
   double? get minimumEdgeOverlap => pairs
       .where((pair) => pair.isEdge)
       .map((pair) => pair.sharedOverSmaller)
-      .fold<double?>(null, (minimum, value) => minimum == null ? value : math.min(minimum, value));
+      .fold<double?>(
+        null,
+        (minimum, value) => minimum == null ? value : math.min(minimum, value),
+      );
 }
 
 class CaptureOverlapAnalyzer {
@@ -86,7 +89,10 @@ class CaptureOverlapAnalyzer {
             secondSamples: masks[right].length,
             sharedOverSmaller: ratio,
             isEdge: edge,
-            sharedAreaSteradians: samplesArea(shared, validator.samples.directions.length),
+            sharedAreaSteradians: samplesArea(
+              shared,
+              validator.samples.directions.length,
+            ),
           ),
         );
         if (edge) {
@@ -114,8 +120,12 @@ class CaptureOverlapAnalyzer {
     final criticalPairs = <String>[];
     for (var index = 0; index < pairs.length; index++) {
       if (!pairs[index].isEdge) continue;
-      final left = targets.indexWhere((target) => target.id == pairs[index].firstId);
-      final right = targets.indexWhere((target) => target.id == pairs[index].secondId);
+      final left = targets.indexWhere(
+        (target) => target.id == pairs[index].firstId,
+      );
+      final right = targets.indexWhere(
+        (target) => target.id == pairs[index].secondId,
+      );
       adjacency[left].remove(right);
       adjacency[right].remove(left);
       if (_componentCount(adjacency) > 1) {
@@ -237,17 +247,17 @@ class SphericalCapturePlan {
 /// amostragem esférica. Isso torna o resultado reproduzível e auditável.
 class SphericalCapturePlanner {
   SphericalCapturePlanner(this.config)
-      : geometry = CameraGeometry(
+    : geometry = CameraGeometry(
+        horizontalFovDegrees: config.horizontalFovDegrees,
+        verticalFovDegrees: config.verticalFovDegrees,
+      ),
+      validator = SphericalCoverageValidator(
+        geometry: CameraGeometry(
           horizontalFovDegrees: config.horizontalFovDegrees,
           verticalFovDegrees: config.verticalFovDegrees,
         ),
-        validator = SphericalCoverageValidator(
-          geometry: CameraGeometry(
-            horizontalFovDegrees: config.horizontalFovDegrees,
-            verticalFovDegrees: config.verticalFovDegrees,
-          ),
-          sampling: SphericalSamplingConfig(sampleCount: config.sampleCount),
-        );
+        sampling: SphericalSamplingConfig(sampleCount: config.sampleCount),
+      );
 
   final SphericalCapturePlannerConfig config;
   final CameraGeometry geometry;
@@ -271,18 +281,10 @@ class SphericalCapturePlanner {
       ('lower_4', 'lower', initialHeading + 288, -30),
       ('nadir', 'nadir', initialHeading, -90),
     ];
-    return _evaluate(
-      'compact13',
-      [
-        for (final value in values)
-          _target(
-            'compact13_${value.$1}',
-            value.$2,
-            value.$3,
-            value.$4,
-          ),
-      ],
-    );
+    return _evaluate('compact13', [
+      for (final value in values)
+        _target('compact13_${value.$1}', value.$2, value.$3, value.$4),
+    ]);
   }
 
   SphericalCapturePlan structured16({double initialHeading = 0}) {
@@ -290,15 +292,34 @@ class SphericalCapturePlanner {
     void addRing(String ring, double elevation, int count) {
       for (var index = 0; index < count; index++) {
         final heading = _heading(initialHeading + index * 360 / count);
-        raw.add(_target('structured16_${ring}_$index', ring, heading, elevation));
+        raw.add(
+          _target('structured16_${ring}_$index', ring, heading, elevation),
+        );
       }
     }
+
     addRing('upper', 45, 4);
     addRing('horizon', 0, 6);
     addRing('lower', -45, 4);
     raw.add(_target('structured16_zenith', 'zenith', initialHeading, 90));
     raw.add(_target('structured16_nadir', 'nadir', initialHeading, -90));
     return _evaluate('structured16', raw);
+  }
+
+  /// Fixed 8 + 4 + 4 layout used by the guided UI.
+  SphericalCapturePlan guided16({double initialHeading = 0}) {
+    final raw = <SphericalCaptureTargetPlan>[];
+    void addRing(String ring, double elevation, List<double> headings) {
+      for (var index = 0; index < headings.length; index++) {
+        final heading = _heading(initialHeading + headings[index]);
+        raw.add(_target('guided16_${ring}_$index', ring, heading, elevation));
+      }
+    }
+
+    addRing('central', 0, const [0, 45, 90, 135, 180, 225, 270, 315]);
+    addRing('upper', 50, const [0, 90, 180, 270]);
+    addRing('lower', -50, const [45, 135, 225, 315]);
+    return _evaluate('guided16', raw);
   }
 
   SphericalCapturePlan? findBest({double initialHeading = 0}) {
@@ -355,7 +376,9 @@ class SphericalCapturePlanner {
     ];
   }
 
-  List<List<SphericalCaptureTargetPlan>> _generateCandidates(double initialHeading) {
+  List<List<SphericalCaptureTargetPlan>> _generateCandidates(
+    double initialHeading,
+  ) {
     final candidates = <List<SphericalCaptureTargetPlan>>[];
     final levels = [30.0, 45.0, 60.0];
     for (var mask = 1; mask < 1 << levels.length; mask++) {
@@ -370,8 +393,7 @@ class SphericalCapturePlanner {
           ...selected,
         ];
         final countOptions = [
-          for (final elevation in elevations)
-            _countOptions(elevation),
+          for (final elevation in elevations) _countOptions(elevation),
         ];
         _enumerateCounts(
           elevations,
@@ -432,9 +454,11 @@ class SphericalCapturePlanner {
 
   List<int> _countOptions(double elevation) {
     if (elevation.abs() >= 89) return const [1];
-    final base = (360 * math.cos(elevation * math.pi / 180) /
-            (config.horizontalFovDegrees * (1 - config.targetOverlap)))
-        .ceil();
+    final base =
+        (360 *
+                math.cos(elevation * math.pi / 180) /
+                (config.horizontalFovDegrees * (1 - config.targetOverlap)))
+            .ceil();
     return {
       math.max(1, base - 1),
       base,
@@ -489,7 +513,8 @@ class SphericalCapturePlanner {
       nominal: nominal,
       robust: robust,
       overlap: overlap,
-      valid: nominal.coveragePercent >= config.minimumCoveragePercent &&
+      valid:
+          nominal.coveragePercent >= config.minimumCoveragePercent &&
           robust.coveragePercent >= config.minimumRobustCoveragePercent &&
           overlap.connectedComponents == 1 &&
           overlap.isolatedIds.isEmpty,
@@ -512,8 +537,10 @@ class SphericalCapturePlanner {
   }
 
   String? _invalidReason(SphericalCapturePlan plan) {
-    if (plan.nominal.coveragePercent < config.minimumCoveragePercent) return 'nominalCoverage';
-    if (plan.robust.coveragePercent < config.minimumRobustCoveragePercent) return 'robustCoverage';
+    if (plan.nominal.coveragePercent < config.minimumCoveragePercent)
+      return 'nominalCoverage';
+    if (plan.robust.coveragePercent < config.minimumRobustCoveragePercent)
+      return 'robustCoverage';
     if (plan.overlap.connectedComponents != 1) return 'disconnectedGraph';
     if (plan.overlap.isolatedIds.isNotEmpty) return 'isolatedPhotographs';
     return null;

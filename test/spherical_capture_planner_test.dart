@@ -74,6 +74,38 @@ void main() {
     );
   });
 
+  test(
+    'guided16 valida a distribuição solicitada e reporta cobertura real',
+    () {
+      final planner = SphericalCapturePlanner(
+        const SphericalCapturePlannerConfig(
+          horizontalFovDegrees: 79.10,
+          verticalFovDegrees: 95.51,
+          sampleCount: 512,
+        ),
+      );
+      final plan = planner.guided16(initialHeading: 17);
+
+      expect(plan.id, 'guided16');
+      expect(plan.photographCount, 16);
+      expect(
+        plan.targets.where((target) => target.elevation == 0),
+        hasLength(8),
+      );
+      expect(
+        plan.targets.where((target) => target.elevation == 50),
+        hasLength(4),
+      );
+      expect(
+        plan.targets.where((target) => target.elevation == -50),
+        hasLength(4),
+      );
+      expect(plan.nominal.coveragePercent, inInclusiveRange(0, 100));
+      expect(plan.robust.coveragePercent, inInclusiveRange(0, 100));
+      expect(plan.overlap.connectedComponents, greaterThanOrEqualTo(1));
+    },
+  );
+
   test('compact13 produz 13 alvos na ordem planejada', () {
     final planner = SphericalCapturePlanner(
       const SphericalCapturePlannerConfig(

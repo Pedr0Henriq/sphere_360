@@ -144,5 +144,38 @@ void main() {
       expect(guide.isComplete, isTrue);
       expect(guide.capturedCount, 16);
     });
+
+    test('guided16 cria 8 alvos centrais, 4 superiores e 4 inferiores', () {
+      final guide = SphereCaptureGuide.fromGuided16(initialHeading: 30);
+
+      expect(guide.totalCount, 16);
+      expect(guide.targets.map((target) => target.id).toSet(), hasLength(16));
+      expect(
+        guide.targets.where((target) => target.elevation == 0),
+        hasLength(8),
+      );
+      expect(
+        guide.targets.where((target) => target.elevation == 50),
+        hasLength(4),
+      );
+      expect(
+        guide.targets.where((target) => target.elevation == -50),
+        hasLength(4),
+      );
+      expect(guide.targets.take(8).map((target) => target.heading).toList(), [
+        30,
+        75,
+        120,
+        165,
+        210,
+        255,
+        300,
+        345,
+      ]);
+      expect(
+        guide.targets.map((target) => target.direction.length),
+        everyElement(closeTo(1, 1e-9)),
+      );
+    });
   });
 }

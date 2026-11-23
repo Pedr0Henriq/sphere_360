@@ -13,6 +13,7 @@ import '../guidance/sphere_capture_stability.dart';
 import '../coverage/sphere_capture_coverage_report.dart';
 import '../validation/sphere_capture_visual_validation.dart';
 import 'widgets/sphere_coverage_panel.dart';
+import 'widgets/sphere_incremental_preview.dart';
 import '../../camera/models/camera_optics.dart';
 
 import 'package:flutter/material.dart';
@@ -26,6 +27,7 @@ import '../models/sphere_capture_session.dart';
 import '../services/sphere_session_store.dart';
 import '../services/sphere_panorama_service.dart';
 import '../../camera/models/sphere_camera_option.dart';
+import '../planning/spherical_capture_planner.dart';
 
 class SphereCaptureScreen extends StatefulWidget {
   final ValueChanged<SphereCaptureSession> onCompleted;
@@ -52,6 +54,10 @@ class SphereCaptureScreen extends StatefulWidget {
 }
 
 class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
+  static const String _configuredPlan = String.fromEnvironment(
+    'SPHERE_CAPTURE_PLAN',
+    defaultValue: 'fov',
+  );
   SphereCameraBackend? _cameraBackend;
 
   final String _sessionId = SphereSessionStore.generateSessionId();
@@ -89,6 +95,7 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
   String _capturePlanId = 'fov';
   String? _finishingMessage;
   SphereVisualValidationReport? _visualValidationReport;
+  SphereCaptureCoverageReport? _coverageReport;
   bool _visualValidationInProgress = false;
 
   String? _error;
@@ -196,16 +203,20 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
         final orientation = _orientation;
 
         SphereTargetMatch? match;
-        SphereTargetProjection? projection;
+        final projections =
+            <
+              ({SphereCaptureTarget target, SphereTargetProjection projection})
+            >[];
 
         if (guide != null && orientation != null) {
           final direction = SphereCameraDirection.fromOrientation(orientation);
 
           match = _getCurrentTargetMatch(direction, orientation: orientation);
 
-          if (match != null) {
-            projection = SphereTargetProjection.project(
-              target: match.target,
+          for (final target in guide.targets) {
+            if (guide.isCaptured(target.id)) continue;
+            final targetProjection = SphereTargetProjection.project(
+              target: target,
               orientation: orientation,
               horizontalFov:
                   _captureHorizontalFov ??
@@ -216,17 +227,21 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
                   _cameraOptics?.estimatedVerticalFovDeg ??
                   70.98,
             );
+            if (targetProjection != null &&
+                targetProjection.x >= -1 &&
+                targetProjection.x <= 1 &&
+                targetProjection.y >= -1 &&
+                targetProjection.y <= 1) {
+              projections.add((target: target, projection: targetProjection));
+            }
           }
         }
 
         final width = constraints.maxWidth;
         final height = constraints.maxHeight;
-        final screenQuarterTurns =
-            MediaQuery.orientationOf(context) == Orientation.landscape ? 1 : 0;
-        final geometry = backend.previewGeometry(
-          screenQuarterTurns: screenQuarterTurns,
-        );
-        final imageRect = geometry.imageRectFor(ui.Size(width, height));
+        // guided16 usa um canvas preto. A câmera continua inicializada para
+        // capturar, mas a prévia ao vivo não é renderizada.
+        final imageRect = Offset.zero & ui.Size(width, height);
         final readiness = _captureReadiness;
         final targetReady = readiness == SphereCaptureReadiness.ready;
         // A cor azul representa que a direção óptica está alinhada. O verde
@@ -238,15 +253,19 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
 
         return Stack(
           fit: StackFit.expand,
+          clipBehavior: Clip.hardEdge,
           children: [
-            Positioned.fromRect(
-              rect: imageRect,
-              child: ClipRect(
-                child: backend.buildPreview(
-                  screenQuarterTurns: screenQuarterTurns,
+            const ColoredBox(color: Colors.black),
+
+            if (_frames.isNotEmpty && orientation != null)
+              Positioned.fill(
+                child: SphereIncrementalPreview(
+                  frames: List.unmodifiable(_frames),
+                  orientation: orientation,
+                  horizontalFov: _captureHorizontalFov ?? 60,
+                  verticalFov: _captureVerticalFov ?? 80,
                 ),
               ),
-            ),
 
             if (guide != null) ...[
               // Mira fixa no centro da câmera.
@@ -263,49 +282,26 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
                 ),
               ),
 
-              // Alvo projetado na imagem.
-              if (projection != null && match != null)
+              for (final item in projections)
                 Positioned(
                   left:
-                      (imageRect.left +
-                              (projection.x + 1) * imageRect.width / 2)
-                          .clamp(
-                            imageRect.left + 28.0,
-                            imageRect.right - 28.0,
-                          ) -
-                      24,
+                      imageRect.left +
+                      (item.projection.x + 1) * imageRect.width / 2 -
+                      16,
                   top:
-                      (imageRect.top +
-                              (projection.y + 1) * imageRect.height / 2)
-                          .clamp(
-                            imageRect.top + 28.0,
-                            imageRect.bottom - 28.0,
-                          ) -
-                      24,
+                      imageRect.top +
+                      (item.projection.y + 1) * imageRect.height / 2 -
+                      16,
                   child: IgnorePointer(
                     child: Container(
-                      width: 48,
-                      height: 48,
+                      width: 32,
+                      height: 32,
                       decoration: BoxDecoration(
                         shape: BoxShape.circle,
-                        border: Border.all(
-                          color: targetReady
-                              ? Colors.greenAccent
-                              : targetAligned
-                              ? Colors.blueAccent
-                              : Colors.orangeAccent,
-                          width: 4,
-                        ),
-                        color: targetReady
-                            ? Colors.green.withValues(alpha: 0.25)
-                            : targetAligned
-                            ? Colors.blue.withValues(alpha: 0.20)
-                            : Colors.orange.withValues(alpha: 0.15),
-                      ),
-                      child: Icon(
-                        targetReady ? Icons.check : Icons.circle_outlined,
-                        size: 22,
-                        color: Colors.white,
+                        color:
+                            item.target.id == match?.target.id && targetAligned
+                            ? Colors.green
+                            : Colors.white,
                       ),
                     ),
                   ),
@@ -339,11 +335,14 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
                                             .stabilityConfig
                                             .angularToleranceDegrees &&
                                     match.rollErrorDegrees != null &&
-                                    match.target.rollToleranceDegrees != null &&
+                                    match.target.rollToleranceDegrees !=
+                                        null &&
                                     match.rollErrorDegrees! >
                                         match.target.rollToleranceDegrees!
                               ? 'Corrija a inclinação'
-                              : projection == null
+                              : !projections.any(
+                                  (item) => item.target.id == match!.target.id,
+                                )
                               ? 'Gire até encontrar o alvo'
                               : 'Alinhe o círculo com a mira',
                           style: TextStyle(
@@ -563,16 +562,41 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
 
     final direction = SphereCameraDirection.fromOrientation(orientation);
 
-    // A captura de produção usa a distribuição estruturada fixa de 16 alvos.
-    // O FOV continua sendo obtido da câmera e persistido para o stitching,
-    // mas não altera a quantidade de fotografias nesta versão do fluxo.
-    final guide = SphereCaptureGuide.fromStructured16(
-      initialHeading: direction.heading,
-    );
+    final useGuided16 = _configuredPlan == 'guided16';
+    final guide = useGuided16
+        ? SphereCaptureGuide.fromGuided16(initialHeading: direction.heading)
+        : SphereCaptureGuide.fromStructured16(
+            initialHeading: direction.heading,
+          );
+
+    if (useGuided16) {
+      final plan = SphericalCapturePlanner(
+        SphericalCapturePlannerConfig(
+          horizontalFovDegrees: horizontalFov,
+          verticalFovDegrees: verticalFov,
+          angularToleranceDegrees:
+              widget.stabilityConfig.angularToleranceDegrees,
+          rollUncertaintyDegrees: 0,
+          sampleCount: 1024,
+          minimumCoveragePercent: 99.5,
+          minimumRobustCoveragePercent: 98,
+        ),
+      ).guided16(initialHeading: direction.heading);
+      if (!plan.valid && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'guided16: cobertura estimada ${plan.robust.coveragePercent.toStringAsFixed(1)}%; '
+              'a câmera pode exigir fotos complementares.',
+            ),
+          ),
+        );
+      }
+    }
 
     if (kDebugMode) {
       debugPrint(
-        '[Sphere360] Plano fixo structured16; '
+        '[Sphere360] Plano ${useGuided16 ? 'guided16' : 'structured16'}; '
         '${guide.targets.length} fotos; FOV '
         '${horizontalFov.toStringAsFixed(2)}° x '
         '${verticalFov.toStringAsFixed(2)}°',
@@ -584,7 +608,7 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
       _activeTarget = guide
           .nearest(direction, orientation: orientation)
           ?.target;
-      _capturePlanId = 'structured16';
+      _capturePlanId = useGuided16 ? 'guided16' : 'structured16';
       _alignedSinceNanos = null;
       _captureReadiness = SphereCaptureReadiness.misaligned;
       _nextAllowedCaptureAtNanos = 0;
@@ -747,14 +771,25 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
               },
               style: TextStyle(
                 color: switch (_visualValidationReport!.status) {
-                  SphereVisualValidationStatus.compatible =>
-                    Colors.greenAccent,
+                  SphereVisualValidationStatus.compatible => Colors.greenAccent,
                   SphereVisualValidationStatus.potentialMisalignment =>
                     Colors.orangeAccent,
                   SphereVisualValidationStatus.inconclusive => Colors.white70,
                 },
                 fontSize: 12,
               ),
+            ),
+          ),
+
+        if (_coverageReport != null)
+          Text(
+            'Cobertura estimada: ${_coverageReport!.coveragePercent.toStringAsFixed(1)}%'
+            '${_coverageReport!.uncoveredPercent > 0 ? ' · há regiões descobertas' : ''}',
+            style: TextStyle(
+              color: _coverageReport!.uncoveredPercent > 0
+                  ? Colors.orangeAccent
+                  : Colors.greenAccent,
+              fontSize: 12,
             ),
           ),
 
@@ -963,6 +998,9 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
 
       debugPrint('[Sphere360] Foto salva: ${savedImage.path}');
 
+      // Recalcula a cobertura com as poses realmente sincronizadas.
+      _updateCoverageReport();
+
       // A análise é experimental, não bloqueia o próximo alvo e roda no
       // executor nativo. A captura e seus metadados permanecem inalterados.
       if (widget.visualValidationEnabled && kDebugMode && _frames.length > 1) {
@@ -1037,6 +1075,25 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
       debugPrintStack(stackTrace: stackTrace);
     } finally {
       if (mounted) setState(() => _visualValidationInProgress = false);
+    }
+  }
+
+  void _updateCoverageReport() {
+    final guide = _guide;
+    final horizontalFov = _captureHorizontalFov;
+    final verticalFov = _captureVerticalFov;
+    if (guide == null || horizontalFov == null || verticalFov == null) return;
+    try {
+      final report = SphereCaptureCoverageReport.calculate(
+        guide: guide,
+        frames: List<SphereCapturedFrame>.of(_frames),
+        horizontalFov: horizontalFov,
+        verticalFov: verticalFov,
+        sampleCount: 512,
+      );
+      if (mounted) setState(() => _coverageReport = report);
+    } catch (error) {
+      debugPrint('[Sphere360][Coverage] atualização indisponível: $error');
     }
   }
 

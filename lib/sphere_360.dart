@@ -19,6 +19,7 @@ export 'src/camera/models/sphere_camera_option.dart';
 export 'src/camera/services/sphere_camera_discovery.dart';
 export 'src/camera/presentation/widgets/camera2_preview.dart';
 export 'src/capture/presentation/widgets/sphere_panorama_viewer.dart';
+export 'src/capture/presentation/widgets/sphere_incremental_preview.dart';
 export 'src/camera/services/camera2_service.dart';
 export 'src/capture/coverage/sphere_coverage_estimator.dart';
 export 'src/capture/coverage/sphere_capture_coverage_report.dart';
