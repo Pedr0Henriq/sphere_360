@@ -1,0 +1,25 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Sphere360 (Android emulator)",
+      "request": "launch",
+      "type": "dart",
+      "cwd": "${workspaceFolder}/example",
+      "program": "${workspaceFolder}/example/lib/main.dart",
+      "toolArgs": [
+        "--dart-define=SPHERE_AI_BACKEND_URL=http://10.0.2.2:8787/v1/panorama-enhancements"
+      ]
+    },
+    {
+      "name": "Sphere360 (Android device)",
+      "request": "launch",
+      "type": "dart",
+      "cwd": "${workspaceFolder}/example",
+      "program": "${workspaceFolder}/example/lib/main.dart",
+      "toolArgs": [
+        "--dart-define=SPHERE_AI_BACKEND_URL=http://192.168.1.12:8787/v1/panorama-enhancements"
+      ]
+    }
+  ]
+}

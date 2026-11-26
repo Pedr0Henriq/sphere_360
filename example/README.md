@@ -4,22 +4,22 @@ Demonstrates how to use the sphere_360 plugin.
 
 ## Aprimoramento opcional com IA
 
-Inicie o gateway local sem fazer chamadas pagas:
+Configure a chave em `backend/.env` (veja `backend/.env.example`) e inicie o
+gateway local. Para testar sem chamadas pagas, deixe `SPHERE_AI_MOCK=1` nesse
+arquivo:
 
 ```bash
-SPHERE_AI_MOCK=1 python3 backend/server.py
+python3 backend/server.py
 ```
 
-Depois, execute o exemplo Android apontando para o gateway:
+No VS Code, selecione `Sphere360 (Android emulator)` ou `Sphere360 (Android
+device)` na aba Run and Debug e pressione F5. A configuração do emulador usa
+`10.0.2.2`. Para um aparelho físico, ajuste o IP do computador na configuração
+`Sphere360 (Android device)`; computador e aparelho devem estar na mesma rede.
 
-```bash
-flutter run --dart-define=SPHERE_AI_BACKEND_URL=http://10.0.2.2:8787/v1/panorama-enhancements
-```
-
-`10.0.2.2` é o host do computador visto pelo emulador Android. Em um aparelho
-físico, use o endereço IP da máquina na mesma rede. Para uma chamada real,
-execute o backend com `OPENAI_API_KEY` configurada. A chave não deve ser
-colocada no Flutter, no Kotlin ou no repositório.
+O endereço do backend é passado ao Flutter pelo `.vscode/launch.json`. A chave
+`OPENAI_API_KEY` fica exclusivamente em `backend/.env`; nunca a coloque no
+Flutter, no Kotlin, no `launch.json` ou no repositório.
 
 ## Getting Started
 

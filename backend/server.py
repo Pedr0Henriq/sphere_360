@@ -11,6 +11,32 @@ import uuid
 from email.parser import BytesParser
 from email.policy import default
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+
+def load_local_env():
+    """Load backend/.env without overriding variables supplied by the shell."""
+    env_file = Path(__file__).with_name(".env")
+    if not env_file.is_file():
+        return
+
+    for line in env_file.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[7:].strip()
+        name, separator, value = line.partition("=")
+        name = name.strip()
+        if not separator or not name or name in os.environ:
+            continue
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        os.environ[name] = value
+
+
+load_local_env()
 
 MODEL = "gpt-image-2.6-sunburst"
 SIZE = "2048x1024"
