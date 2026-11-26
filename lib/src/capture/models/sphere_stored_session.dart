@@ -5,6 +5,7 @@ class SphereStoredSession {
     required this.modifiedAt,
     this.createdAt,
     this.panoramaPath,
+    this.enhancedPanoramaPath,
     this.capturePlanId,
   });
 
@@ -13,6 +14,7 @@ class SphereStoredSession {
   final DateTime modifiedAt;
   final DateTime? createdAt;
   final String? panoramaPath;
+  final String? enhancedPanoramaPath;
   final String? capturePlanId;
 
   int get frameCount => framePaths.length;

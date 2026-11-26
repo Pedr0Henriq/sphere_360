@@ -537,12 +537,18 @@ class SphericalCapturePlanner {
   }
 
   String? _invalidReason(SphericalCapturePlan plan) {
-    if (plan.nominal.coveragePercent < config.minimumCoveragePercent)
+    if (plan.nominal.coveragePercent < config.minimumCoveragePercent) {
       return 'nominalCoverage';
-    if (plan.robust.coveragePercent < config.minimumRobustCoveragePercent)
+    }
+    if (plan.robust.coveragePercent < config.minimumRobustCoveragePercent) {
       return 'robustCoverage';
-    if (plan.overlap.connectedComponents != 1) return 'disconnectedGraph';
-    if (plan.overlap.isolatedIds.isNotEmpty) return 'isolatedPhotographs';
+    }
+    if (plan.overlap.connectedComponents != 1) {
+      return 'disconnectedGraph';
+    }
+    if (plan.overlap.isolatedIds.isNotEmpty) {
+      return 'isolatedPhotographs';
+    }
     return null;
   }
 

@@ -137,6 +137,15 @@ class SphereSessionStore {
     );
   }
 
+  /// Remove apenas a saída experimental de IA e seu relatório.
+  Future<void> deleteAiEnhancement(String sessionId) async {
+    final directory = await sessionDirectory(sessionId);
+    for (final name in const ['panorama_ai.jpg', 'panorama_ai_report.json']) {
+      final file = File('${directory.path}/$name');
+      if (await file.exists()) await file.delete();
+    }
+  }
+
   Future<SphereCaptureSession?> loadSession(String sessionId) async {
     final directory = await sessionDirectory(sessionId);
     final manifest = File('${directory.path}/session.json');
@@ -231,8 +240,10 @@ class SphereSessionStore {
           'panorama.jpg',
           'panorama_blend.jpg',
           'panorama_max.jpg',
+          'panorama_ai.jpg',
         };
         final panorama = File('${entry.path}/panorama.jpg');
+        final enhancedPanorama = File('${entry.path}/panorama_ai.jpg');
         final frames =
             files
                 .whereType<File>()
@@ -259,6 +270,9 @@ class SphereSessionStore {
             modifiedAt: modifiedAt,
             createdAt: createdAt,
             panoramaPath: await panorama.exists() ? panorama.path : null,
+            enhancedPanoramaPath: await enhancedPanorama.exists()
+                ? enhancedPanorama.path
+                : null,
             capturePlanId: capturePlanId,
           ),
         );
