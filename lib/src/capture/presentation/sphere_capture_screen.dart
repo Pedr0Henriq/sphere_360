@@ -96,6 +96,7 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
   SphereVisualValidationReport? _visualValidationReport;
   SphereCaptureCoverageReport? _coverageReport;
   bool _visualValidationInProgress = false;
+  bool _incrementalPreviewReady = false;
 
   String? _error;
 
@@ -145,6 +146,7 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
 
       setState(() {
         _frames.removeLast();
+        _incrementalPreviewReady = false;
 
         final targetId = frame.targetId;
         final guide = _guide;
@@ -256,13 +258,36 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
           children: [
             const ColoredBox(color: Colors.black),
 
-            if (_frames.isNotEmpty && orientation != null)
+            if (_frames.isNotEmpty && !_incrementalPreviewReady)
+              Positioned.fill(
+                child: Image.file(
+                  File(_frames.last.path),
+                  fit: BoxFit.cover,
+                  gaplessPlayback: true,
+                  errorBuilder: (_, _, _) => const ColoredBox(
+                    color: Colors.black,
+                    child: Center(
+                      child: Icon(
+                        Icons.broken_image_outlined,
+                        color: Colors.white54,
+                        size: 40,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+
+            if (_frames.isNotEmpty)
               Positioned.fill(
                 child: SphereIncrementalPreview(
                   frames: List.unmodifiable(_frames),
                   orientation: orientation,
                   horizontalFov: _captureHorizontalFov ?? 60,
                   verticalFov: _captureVerticalFov ?? 80,
+                  onReady: (ready) {
+                    if (!mounted || _incrementalPreviewReady == ready) return;
+                    setState(() => _incrementalPreviewReady = ready);
+                  },
                 ),
               ),
 
@@ -953,6 +978,7 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
       if (!mounted) return;
 
       setState(() {
+        _incrementalPreviewReady = false;
         _frames.add(
           SphereCapturedFrame(
             path: savedImage.path,
@@ -1295,9 +1321,24 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: Colors.black,
+      backgroundColor: const Color(0xFF07151D),
       appBar: AppBar(
-        title: const Text('Captura 360°'),
+        backgroundColor: const Color(0xFF07151D),
+        foregroundColor: Colors.white,
+        surfaceTintColor: Colors.transparent,
+        title: const Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Captura guiada',
+              style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+            ),
+            Text(
+              'Panorâmica 360°',
+              style: TextStyle(fontSize: 12, color: Colors.white70),
+            ),
+          ],
+        ),
         leading: IconButton(
           icon: const Icon(Icons.close),
           onPressed: _isFinishing ? null : _cancelCapture,
@@ -1308,6 +1349,10 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
                 _isCapturing || _isReverting || _isFinishing || _frames.isEmpty
                 ? null
                 : _completeCapture,
+            style: TextButton.styleFrom(
+              foregroundColor: const Color(0xFF7DE2D1),
+              textStyle: const TextStyle(fontWeight: FontWeight.w700),
+            ),
             child: _isFinishing
                 ? Row(
                     mainAxisSize: MainAxisSize.min,
@@ -1381,46 +1426,107 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
         Expanded(child: _buildCameraGuideOverlay()),
 
         Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            children: [
-              if (_orientationError != null)
-                Text(
-                  'Erro no sensor: $_orientationError',
-                  style: const TextStyle(color: Colors.red),
-                ),
-              _buildGuideStatus(),
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              color: const Color(0xFF142B36),
+              borderRadius: BorderRadius.circular(28),
+              border: Border.all(color: Colors.white.withValues(alpha: .08)),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(18, 16, 18, 20),
+              child: Column(
+                children: [
+                  if (_orientationError != null)
+                    Text(
+                      'Erro no sensor: $_orientationError',
+                      style: const TextStyle(color: Color(0xFFFF9B9B)),
+                    ),
+                  _buildGuideStatus(),
 
-              const SizedBox(height: 12),
-              Text(
-                'Fotos capturadas: ${_frames.length}',
-                style: const TextStyle(color: Colors.white, fontSize: 16),
+                  const SizedBox(height: 16),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      const Icon(
+                        Icons.photo_camera_back_outlined,
+                        color: Color(0xFF7DE2D1),
+                        size: 20,
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        'Fotos capturadas',
+                        style: TextStyle(
+                          color: Colors.white.withValues(alpha: .72),
+                          fontSize: 14,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        '${_frames.length}',
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 18,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      if (_guide != null) ...[
+                        Text(
+                          ' / ${_guide!.totalCount}',
+                          style: TextStyle(
+                            color: Colors.white.withValues(alpha: .62),
+                            fontSize: 14,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+
+                  const SizedBox(height: 12),
+
+                  OutlinedButton.icon(
+                    onPressed: _frames.isEmpty || _isCapturing || _isReverting
+                        ? null
+                        : _undoLastCapture,
+                    icon: const Icon(Icons.replay),
+                    label: const Text('Refazer última foto'),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: Colors.white,
+                      side: BorderSide(
+                        color: Colors.white.withValues(alpha: .22),
+                      ),
+                      minimumSize: const ui.Size(48, 46),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(15),
+                      ),
+                    ),
+                  ),
+
+                  const SizedBox(height: 14),
+
+                  IconButton.filled(
+                    onPressed:
+                        _isCapturing ||
+                            (_guide != null && _orientationError == null)
+                        ? null
+                        : () => _capturePhoto(),
+                    iconSize: 34,
+                    style: IconButton.styleFrom(
+                      backgroundColor: const Color(0xFF087E8B),
+                      foregroundColor: Colors.white,
+                      disabledBackgroundColor: const Color(0xFF31535A),
+                      minimumSize: const ui.Size(72, 72),
+                      shape: const CircleBorder(
+                        side: BorderSide(color: Color(0xFF7DE2D1), width: 3),
+                      ),
+                    ),
+                    icon: _isCapturing
+                        ? const CircularProgressIndicator()
+                        : const Icon(Icons.camera_alt),
+                  ),
+                ],
               ),
-
-              const SizedBox(height: 8),
-
-              TextButton.icon(
-                onPressed: _frames.isEmpty || _isCapturing || _isReverting
-                    ? null
-                    : _undoLastCapture,
-                icon: const Icon(Icons.replay),
-                label: const Text('Refazer última foto'),
-              ),
-
-              const SizedBox(height: 16),
-
-              IconButton.filled(
-                onPressed:
-                    _isCapturing ||
-                        (_guide != null && _orientationError == null)
-                    ? null
-                    : () => _capturePhoto(),
-                iconSize: 36,
-                icon: _isCapturing
-                    ? const CircularProgressIndicator()
-                    : const Icon(Icons.camera_alt),
-              ),
-            ],
+            ),
           ),
         ),
       ],

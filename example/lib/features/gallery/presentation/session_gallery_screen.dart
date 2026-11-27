@@ -149,7 +149,19 @@ class _SessionGalleryScreenState extends State<SessionGalleryScreen> {
             : panorama;
         return Scaffold(
           appBar: AppBar(
-            title: Text('${session.frameCount} fotografias'),
+            title: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Detalhes da captura',
+                  style: TextStyle(fontWeight: FontWeight.w700),
+                ),
+                Text(
+                  '${session.frameCount} fotos',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ],
+            ),
             actions: [
               if (displayedPanorama != null)
                 IconButton(
@@ -184,91 +196,266 @@ class _SessionGalleryScreenState extends State<SessionGalleryScreen> {
             },
             child: Column(
               children: [
+                if (panorama != null)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 8, 20, 16),
+                    child: Card(
+                      clipBehavior: Clip.antiAlias,
+                      child: InkWell(
+                        onTap: isBusy
+                            ? null
+                            : () => Navigator.of(context).push(
+                                MaterialPageRoute<void>(
+                                  builder: (_) => SpherePanoramaViewer(
+                                    image: FileImage(File(displayedPanorama!)),
+                                  ),
+                                ),
+                              ),
+                        child: AspectRatio(
+                          aspectRatio: 1.9,
+                          child: Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              Image.file(
+                                File(displayedPanorama!),
+                                fit: BoxFit.cover,
+                                errorBuilder: (_, _, _) => const ColoredBox(
+                                  color: Color(0xFFE5F1F1),
+                                  child: Center(
+                                    child: Icon(
+                                      Icons.broken_image_outlined,
+                                      size: 40,
+                                      color: Color(0xFF087E8B),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              Positioned(
+                                left: 12,
+                                top: 12,
+                                child: DecoratedBox(
+                                  decoration: BoxDecoration(
+                                    color: Colors.white.withValues(alpha: .94),
+                                    borderRadius: BorderRadius.circular(24),
+                                  ),
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 11,
+                                      vertical: 7,
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        const Icon(
+                                          Icons.panorama_rounded,
+                                          size: 16,
+                                          color: Color(0xFF087E8B),
+                                        ),
+                                        const SizedBox(width: 6),
+                                        Text(
+                                          state.showEnhanced
+                                              ? 'Versão aprimorada'
+                                              : 'Panorama original',
+                                          style: const TextStyle(
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              const Positioned(
+                                right: 12,
+                                bottom: 12,
+                                child: CircleAvatar(
+                                  backgroundColor: Colors.white,
+                                  child: Icon(
+                                    Icons.threesixty_rounded,
+                                    color: Color(0xFF142B3B),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
                 if (session.framePaths.isNotEmpty)
                   Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-                    child: SizedBox(
-                      width: double.infinity,
-                      child: FilledButton.icon(
-                        onPressed: isBusy ? null : _generatePanorama,
-                        icon: state.operation == GalleryOperation.generating
-                            ? const SizedBox(
-                                width: 18,
-                                height: 18,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                ),
-                              )
-                            : const Icon(Icons.auto_awesome),
-                        label: Text(
-                          state.operation == GalleryOperation.generating
-                              ? 'Gerando panorama…'
-                              : panorama == null
-                              ? 'Gerar panorama'
-                              : 'Regenerar panorama',
+                    padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+                    child: Card(
+                      child: Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: Row(
+                          children: [
+                            const CircleAvatar(
+                              backgroundColor: Color(0xFFE5F1F1),
+                              child: Icon(
+                                Icons.auto_awesome,
+                                color: Color(0xFF087E8B),
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    panorama == null
+                                        ? 'Pronta para montar'
+                                        : 'Refazer panorama',
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 3),
+                                  Text(
+                                    '${session.frameCount} imagens capturadas',
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .bodySmall,
+                                  ),
+                                ],
+                              ),
+                            ),
+                            IconButton.filledTonal(
+                              tooltip: panorama == null
+                                  ? 'Gerar panorama'
+                                  : 'Regenerar panorama',
+                              onPressed: isBusy ? null : _generatePanorama,
+                              icon:
+                                  state.operation == GalleryOperation.generating
+                                  ? const SizedBox.square(
+                                      dimension: 18,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                      ),
+                                    )
+                                  : const Icon(Icons.arrow_forward_rounded),
+                            ),
+                          ],
                         ),
                       ),
                     ),
                   ),
                 if (panorama != null)
                   Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        if (session.enhancedPanoramaPath != null)
-                          SegmentedButton<bool>(
-                            segments: const [
-                              ButtonSegment(
-                                value: false,
-                                label: Text('Original'),
+                    padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+                    child: Card(
+                      child: Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Row(
+                              children: [
+                                const Icon(
+                                  Icons.tune_rounded,
+                                  color: Color(0xFF087E8B),
+                                ),
+                                const SizedBox(width: 8),
+                                const Expanded(
+                                  child: Text(
+                                    'Aprimoramento visual',
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
+                                if (session.enhancedPanoramaPath != null)
+                                  SegmentedButton<bool>(
+                                    showSelectedIcon: false,
+                                    style: const ButtonStyle(
+                                      visualDensity: VisualDensity.compact,
+                                      tapTargetSize:
+                                          MaterialTapTargetSize.shrinkWrap,
+                                    ),
+                                    segments: const [
+                                      ButtonSegment(
+                                        value: false,
+                                        label: Text('Original'),
+                                      ),
+                                      ButtonSegment(
+                                        value: true,
+                                        label: Text('IA'),
+                                      ),
+                                    ],
+                                    selected: {state.showEnhanced},
+                                    onSelectionChanged: isBusy
+                                        ? null
+                                        : (selection) => _galleryCubit
+                                              .setShowEnhanced(selection.first),
+                                  ),
+                              ],
+                            ),
+                            const SizedBox(height: 12),
+                            Text(
+                              'Harmonize cores e iluminação mantendo o panorama original salvo.',
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
+                            const SizedBox(height: 14),
+                            FilledButton.icon(
+                              onPressed: isBusy ? null : _enhancePanorama,
+                              icon:
+                                  state.operation == GalleryOperation.enhancing
+                                  ? const SizedBox.square(
+                                      dimension: 18,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                      ),
+                                    )
+                                  : const Icon(Icons.auto_awesome),
+                              label: Text(
+                                state.operation == GalleryOperation.enhancing
+                                    ? 'Aprimorando…'
+                                    : session.enhancedPanoramaPath == null
+                                    ? 'Aprimorar com IA'
+                                    : 'Aprimorar novamente',
                               ),
-                              ButtonSegment(
-                                value: true,
-                                label: Text('Aprimorado'),
+                            ),
+                            if (session.enhancedPanoramaPath != null) ...[
+                              const SizedBox(height: 8),
+                              OutlinedButton.icon(
+                                onPressed: isBusy ? null : _discardEnhancement,
+                                icon: const Icon(Icons.delete_outline),
+                                label: const Text('Descartar aprimoramento'),
                               ),
                             ],
-                            selected: {state.showEnhanced},
-                            onSelectionChanged: isBusy
-                                ? null
-                                : (selection) => _galleryCubit.setShowEnhanced(
-                                    selection.first,
-                                  ),
-                          ),
-                        const SizedBox(height: 8),
-                        FilledButton.icon(
-                          onPressed: isBusy ? null : _enhancePanorama,
-                          icon: state.operation == GalleryOperation.enhancing
-                              ? const SizedBox(
-                                  width: 18,
-                                  height: 18,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                  ),
-                                )
-                              : const Icon(Icons.auto_awesome),
-                          label: Text(
-                            state.operation == GalleryOperation.enhancing
-                                ? 'Aprimorando com IA…'
-                                : session.enhancedPanoramaPath == null
-                                ? 'Aprimorar com IA'
-                                : 'Aprimorar novamente',
-                          ),
+                          ],
                         ),
-                        if (session.enhancedPanoramaPath != null) ...[
-                          const SizedBox(height: 8),
-                          OutlinedButton.icon(
-                            onPressed: isBusy ? null : _discardEnhancement,
-                            icon: const Icon(Icons.delete_outline),
-                            label: const Text('Descartar aprimoramento'),
-                          ),
-                        ],
-                      ],
+                      ),
                     ),
                   ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 4, 20, 10),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.photo_library_outlined, size: 18),
+                      const SizedBox(width: 8),
+                      Text(
+                        'Fotos da captura',
+                        style: Theme.of(context).textTheme.titleSmall
+                            ?.copyWith(fontWeight: FontWeight.w700),
+                      ),
+                      const Spacer(),
+                      Text(
+                        '${session.framePaths.length}',
+                        style: Theme.of(context).textTheme.labelMedium
+                            ?.copyWith(
+                              color: Theme.of(context)
+                                  .colorScheme
+                                  .onSurfaceVariant,
+                            ),
+                      ),
+                    ],
+                  ),
+                ),
                 Expanded(
                   child: GridView.builder(
-                    padding: const EdgeInsets.all(8),
+                    padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
                     gridDelegate:
                         const SliverGridDelegateWithFixedCrossAxisCount(
                           crossAxisCount: 2,
@@ -287,7 +474,20 @@ class _SessionGalleryScreenState extends State<SessionGalleryScreen> {
                             ),
                           ),
                         ),
-                        child: Image.file(File(path), fit: BoxFit.cover),
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(18),
+                          child: Image.file(
+                            File(path),
+                            fit: BoxFit.cover,
+                            errorBuilder: (_, _, _) => const ColoredBox(
+                              color: Color(0xFFE5F1F1),
+                              child: Icon(
+                                Icons.broken_image_outlined,
+                                color: Color(0xFF087E8B),
+                              ),
+                            ),
+                          ),
+                        ),
                       );
                     },
                   ),

@@ -107,6 +107,7 @@ class SphereIncrementalPreview extends StatefulWidget {
     required this.orientation,
     required this.horizontalFov,
     required this.verticalFov,
+    this.onReady,
     this.onMetrics,
   });
 
@@ -114,6 +115,7 @@ class SphereIncrementalPreview extends StatefulWidget {
   final SphereOrientation? orientation;
   final double horizontalFov;
   final double verticalFov;
+  final ValueChanged<bool>? onReady;
   final ValueChanged<SphereIncrementalPreviewMetrics>? onMetrics;
 
   @override
@@ -164,7 +166,10 @@ class _SphereIncrementalPreviewState extends State<SphereIncrementalPreview> {
       final program = await ui.FragmentProgram.fromAsset(
         'packages/sphere_360/shaders/sphere_panorama.frag',
       );
-      if (mounted) setState(() => _program = program);
+      if (mounted) {
+        setState(() => _program = program);
+        _notifyReady();
+      }
     } catch (error) {
       debugPrint('[Sphere360][IncrementalPreview] shader indisponível: $error');
     }
@@ -202,12 +207,15 @@ class _SphereIncrementalPreviewState extends State<SphereIncrementalPreview> {
         _atlasImage?.dispose();
         _atlasImage = atlasImage;
         _integratedFramePaths.add(frame.path);
-        if (mounted) setState(() {});
       } catch (error, stackTrace) {
         _atlas.failedPhotographs++;
         debugPrint('[Sphere360][IncrementalPreview] falha: $error');
         debugPrintStack(stackTrace: stackTrace);
       }
+    }
+    if (mounted) {
+      setState(() {});
+      _notifyReady();
     }
     widget.onMetrics?.call(
       SphereIncrementalPreviewMetrics(
@@ -215,6 +223,17 @@ class _SphereIncrementalPreviewState extends State<SphereIncrementalPreview> {
         integratedPhotographs: _atlas.integratedPhotographs,
         failedPhotographs: _atlas.failedPhotographs,
       ),
+    );
+  }
+
+  void _notifyReady() {
+    final hasAllFrames =
+        widget.frames.isNotEmpty &&
+        widget.frames.every(
+          (frame) => _integratedFramePaths.contains(frame.path),
+        );
+    widget.onReady?.call(
+      _program != null && _atlasImage != null && hasAllFrames,
     );
   }
 
@@ -226,9 +245,14 @@ class _SphereIncrementalPreviewState extends State<SphereIncrementalPreview> {
 
   @override
   Widget build(BuildContext context) {
+    final atlasIsCurrent =
+        widget.frames.isNotEmpty &&
+        widget.frames.every(
+          (frame) => _integratedFramePaths.contains(frame.path),
+        );
     return CustomPaint(
       painter: _SphereIncrementalPainter(
-        atlas: _atlasImage,
+        atlas: atlasIsCurrent ? _atlasImage : null,
         orientation: widget.orientation,
         horizontalFov: widget.horizontalFov,
         verticalFov: widget.verticalFov,
@@ -264,9 +288,8 @@ class _SphereIncrementalPainter extends CustomPainter {
     // mudam somente o ponto de vista, nunca a posição dos frames no atlas.
     final shader = program?.fragmentShader();
     if (shader == null) {
-      // Nunca exibir o atlas equiretangular como um cartão plano. Enquanto o
-      // shader ainda carrega, mantém-se o fundo preto.
-      canvas.drawColor(Colors.black, BlendMode.srcOver);
+      // A tela de captura mantém a última foto como fallback até o shader
+      // estar pronto; não cobre esse fallback com um quadro preto.
       return;
     }
     shader.setImageSampler(0, image);

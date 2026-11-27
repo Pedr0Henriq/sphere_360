@@ -12,13 +12,16 @@ import 'features/capture/bloc/capture_launch_state.dart';
 
 const _sphereAiBackendUrl = String.fromEnvironment(
   'SPHERE_AI_BACKEND_URL',
-  defaultValue: 'http://192.168.1.12:8787/v1/panorama-enhancements',
+  defaultValue: 'http://192.168.88.112:8787/v1/panorama-enhancements',
 );
 
 void main() => runApp(const Sphere360Demo());
 
 class Sphere360Demo extends StatelessWidget {
   const Sphere360Demo({super.key});
+
+  static const _ink = Color(0xFF142B3B);
+  static const _accent = Color(0xFF087E8B);
 
   @override
   Widget build(BuildContext context) =>
@@ -29,7 +32,51 @@ class Sphere360Demo extends StatelessWidget {
         ),
         child: MaterialApp(
           debugShowCheckedModeBanner: false,
-          theme: ThemeData(useMaterial3: true, colorSchemeSeed: Colors.indigo),
+          theme: ThemeData(
+            useMaterial3: true,
+            colorScheme: ColorScheme.fromSeed(
+              seedColor: _accent,
+              primary: _accent,
+              surface: const Color(0xFFF6F8F9),
+              onSurface: _ink,
+            ),
+            scaffoldBackgroundColor: const Color(0xFFF6F8F9),
+            appBarTheme: const AppBarTheme(
+              backgroundColor: Color(0xFFF6F8F9),
+              foregroundColor: _ink,
+              surfaceTintColor: Colors.transparent,
+              elevation: 0,
+              centerTitle: false,
+            ),
+            cardTheme: CardThemeData(
+              color: Colors.white,
+              elevation: 1,
+              shadowColor: _ink.withValues(alpha: .08),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(24),
+              ),
+              margin: EdgeInsets.zero,
+            ),
+            filledButtonTheme: FilledButtonThemeData(
+              style: FilledButton.styleFrom(
+                minimumSize: const Size(48, 52),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(16),
+                ),
+                textStyle: const TextStyle(fontWeight: FontWeight.w600),
+              ),
+            ),
+            outlinedButtonTheme: OutlinedButtonThemeData(
+              style: OutlinedButton.styleFrom(
+                minimumSize: const Size(48, 48),
+                foregroundColor: _accent,
+                side: BorderSide(color: _accent.withValues(alpha: .24)),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(16),
+                ),
+              ),
+            ),
+          ),
           home: MultiBlocProvider(
             providers: [
               BlocProvider(
@@ -39,7 +86,7 @@ class Sphere360Demo extends StatelessWidget {
               ),
               BlocProvider(
                 create: (_) => CaptureLaunchCubit(
-              cameraDiscovery: SphereCameraDiscoveryService(),
+                  cameraDiscovery: SphereCameraDiscoveryService(),
                 ),
               ),
             ],
@@ -138,7 +185,26 @@ class _DemoHomeScreenState extends State<DemoHomeScreen> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('Minhas capturas')),
+    appBar: AppBar(
+      title: const Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('Sphere360', style: TextStyle(fontWeight: FontWeight.w700)),
+          Text(
+            'Sua galeria panorâmica',
+            style: TextStyle(fontSize: 12, fontWeight: FontWeight.normal),
+          ),
+        ],
+      ),
+      actions: [
+        IconButton(
+          tooltip: 'Atualizar capturas',
+          onPressed: () => _sessionsCubit.load(refreshing: true),
+          icon: const Icon(Icons.refresh_rounded),
+        ),
+        const SizedBox(width: 8),
+      ],
+    ),
     body: _buildBody(),
     floatingActionButton: BlocBuilder<CaptureLaunchCubit, CaptureLaunchState>(
       builder: (context, state) => FloatingActionButton.extended(
@@ -150,7 +216,7 @@ class _DemoHomeScreenState extends State<DemoHomeScreen> {
                 child: CircularProgressIndicator(strokeWidth: 2),
               )
             : const Icon(Icons.camera_alt),
-        label: const Text('Nova captura'),
+        label: const Text('Nova panorâmica'),
       ),
     ),
   );
@@ -174,11 +240,70 @@ class _DemoHomeScreenState extends State<DemoHomeScreen> {
           onRefresh: () => _sessionsCubit.load(refreshing: true),
           child: ListView(
             physics: const AlwaysScrollableScrollPhysics(),
-            children: const [
-              SizedBox(height: 220),
-              Icon(Icons.photo_library_outlined, size: 56),
-              SizedBox(height: 16),
-              Center(child: Text('Nenhuma captura salva')),
+            padding: const EdgeInsets.fromLTRB(24, 40, 24, 120),
+            children: [
+              const SizedBox(height: 24),
+              Container(
+                height: 240,
+                decoration: BoxDecoration(
+                  color: const Color(0xFFE5F1F1),
+                  borderRadius: BorderRadius.circular(32),
+                ),
+                child: Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    Positioned(
+                      left: 32,
+                      top: 36,
+                      child: Icon(
+                        Icons.circle_outlined,
+                        size: 150,
+                        color: const Color(0xFF087E8B).withValues(alpha: .08),
+                      ),
+                    ),
+                    const Icon(
+                      Icons.panorama_outlined,
+                      size: 92,
+                      color: Color(0xFF087E8B),
+                    ),
+                    Positioned(
+                      bottom: 24,
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(20),
+                        ),
+                        child: const Padding(
+                          padding: EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 8,
+                          ),
+                          child: Text(
+                            '360° × 180°',
+                            style: TextStyle(fontWeight: FontWeight.w600),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 28),
+              Text(
+                'Seu espaço,\nem todas as direções.',
+                textAlign: TextAlign.center,
+                style: Theme.of(context).textTheme.headlineSmall
+                    ?.copyWith(fontWeight: FontWeight.w700, height: 1.15),
+              ),
+              const SizedBox(height: 12),
+              Text(
+                'Faça sua primeira captura guiada e transforme o ambiente em uma panorâmica imersiva.',
+                textAlign: TextAlign.center,
+                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  height: 1.45,
+                ),
+              ),
             ],
           ),
         );
@@ -187,44 +312,119 @@ class _DemoHomeScreenState extends State<DemoHomeScreen> {
       return RefreshIndicator(
         onRefresh: () => _sessionsCubit.load(refreshing: true),
         child: ListView.builder(
-          padding: const EdgeInsets.fromLTRB(16, 16, 16, 100),
+          padding: const EdgeInsets.fromLTRB(20, 16, 20, 112),
+          physics: const AlwaysScrollableScrollPhysics(),
           itemCount: state.sessions.length,
           itemBuilder: (context, index) {
             final session = state.sessions[index];
-            return Card(
-              clipBehavior: Clip.antiAlias,
-              child: ListTile(
-                contentPadding: const EdgeInsets.all(8),
-                leading: SizedBox(
-                  width: 72,
-                  height: 72,
-                  child: Image.file(
-                    File(session.panoramaPath ?? session.framePaths.first),
-                    fit: BoxFit.cover,
-                  ),
-                ),
-                title: Text('Captura ${_formatDate(session.modifiedAt)}'),
-                subtitle: Text('${session.frameCount} fotografias'),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: () async {
-                  final changed = await Navigator.of(context).push<bool>(
-                    MaterialPageRoute<bool>(
-                      builder: (_) => BlocProvider(
-                        create: (context) => SessionGalleryCubit(
-                          repository: context.read<SphereGalleryRepository>(),
-                          initialSession: session,
-                        )..load(),
-                        child: SessionGalleryScreen(
-                          session: session,
-                          backendUri: Uri.parse(_sphereAiBackendUrl),
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 14),
+              child: Card(
+                clipBehavior: Clip.antiAlias,
+                child: InkWell(
+                  onTap: () async {
+                    final changed = await Navigator.of(context).push<bool>(
+                      MaterialPageRoute<bool>(
+                        builder: (_) => BlocProvider(
+                          create: (context) => SessionGalleryCubit(
+                            repository: context.read<SphereGalleryRepository>(),
+                            initialSession: session,
+                          )..load(),
+                          child: SessionGalleryScreen(
+                            session: session,
+                            backendUri: Uri.parse(_sphereAiBackendUrl),
+                          ),
                         ),
                       ),
-                    ),
-                  );
-                  if (changed == true) {
-                    await _sessionsCubit.load(refreshing: true);
-                  }
-                },
+                    );
+                    if (changed == true) {
+                      await _sessionsCubit.load(refreshing: true);
+                    }
+                  },
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      AspectRatio(
+                        aspectRatio: 1.9,
+                        child: Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            if (session.panoramaPath != null)
+                              Image.file(
+                                File(session.panoramaPath!),
+                                fit: BoxFit.cover,
+                                errorBuilder: (_, _, _) =>
+                                    _sessionPlaceholder(),
+                              )
+                            else if (session.framePaths.isNotEmpty)
+                              Image.file(
+                                File(session.framePaths.first),
+                                fit: BoxFit.cover,
+                                errorBuilder: (_, _, _) =>
+                                    _sessionPlaceholder(),
+                              )
+                            else
+                              _sessionPlaceholder(),
+                            Positioned(
+                              left: 12,
+                              top: 12,
+                              child: _StatusPill(
+                                icon: session.panoramaPath == null
+                                    ? Icons.hourglass_top_rounded
+                                    : Icons.panorama_rounded,
+                                label: session.panoramaPath == null
+                                    ? 'Em preparação'
+                                    : 'Panorama pronto',
+                              ),
+                            ),
+                            const Positioned(
+                              right: 12,
+                              bottom: 12,
+                              child: CircleAvatar(
+                                backgroundColor: Colors.white,
+                                child: Icon(
+                                  Icons.arrow_outward_rounded,
+                                  color: Color(0xFF142B3B),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(18, 16, 18, 18),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    _formatDate(session.modifiedAt),
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .titleMedium
+                                        ?.copyWith(fontWeight: FontWeight.w700),
+                                  ),
+                                  const SizedBox(height: 5),
+                                  Text(
+                                    '${session.frameCount} fotos  ·  Captura 360°',
+                                    style: Theme.of(context).textTheme.bodySmall
+                                        ?.copyWith(
+                                          color: Theme.of(context)
+                                              .colorScheme
+                                              .onSurfaceVariant,
+                                        ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               ),
             );
           },
@@ -241,4 +441,40 @@ class _DemoHomeScreenState extends State<DemoHomeScreen> {
     final minute = local.minute.toString().padLeft(2, '0');
     return '$day/$month/${local.year} $hour:$minute';
   }
+
+  Widget _sessionPlaceholder() => const ColoredBox(
+    color: Color(0xFFE5F1F1),
+    child: Center(
+      child: Icon(Icons.panorama_outlined, size: 48, color: Color(0xFF087E8B)),
+    ),
+  );
+}
+
+class _StatusPill extends StatelessWidget {
+  const _StatusPill({required this.icon, required this.label});
+
+  final IconData icon;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) => DecoratedBox(
+    decoration: BoxDecoration(
+      color: Colors.white.withValues(alpha: .94),
+      borderRadius: BorderRadius.circular(24),
+    ),
+    child: Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 16, color: const Color(0xFF087E8B)),
+          const SizedBox(width: 6),
+          Text(
+            label,
+            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+          ),
+        ],
+      ),
+    ),
+  );
 }
