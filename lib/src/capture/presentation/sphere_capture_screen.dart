@@ -561,14 +561,11 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
     final direction = SphereCameraDirection.fromOrientation(orientation);
 
     final useGuided16 = _configuredPlan == 'guided16';
-    final guide = useGuided16
-        ? SphereCaptureGuide.fromGuided16(initialHeading: direction.heading)
-        : SphereCaptureGuide.fromStructured16(
-            initialHeading: direction.heading,
-          );
+    late final SphereCaptureGuide guide;
+    late final String selectedPlanId;
 
     if (useGuided16) {
-      final plan = SphericalCapturePlanner(
+      final fixedPlan = SphericalCapturePlanner(
         SphericalCapturePlannerConfig(
           horizontalFovDegrees: horizontalFov,
           verticalFovDegrees: verticalFov,
@@ -580,21 +577,79 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
           minimumRobustCoveragePercent: 98,
         ),
       ).guided16(initialHeading: direction.heading);
-      if (!plan.valid && mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              'guided16: cobertura estimada ${plan.robust.coveragePercent.toStringAsFixed(1)}%; '
-              'a câmera pode exigir fotos complementares.',
-            ),
-          ),
+
+      if (fixedPlan.valid) {
+        guide = SphereCaptureGuide.fromGuided16(
+          initialHeading: direction.heading,
         );
+        selectedPlanId = 'guided16';
+      } else {
+        // Procura a menor distribuição em anéis validada para o FOV medido,
+        // com cobertura robusta e um limite superior de 28 fotos.
+        final adaptivePlan = SphericalCapturePlanner(
+          SphericalCapturePlannerConfig(
+            horizontalFovDegrees: horizontalFov,
+            verticalFovDegrees: verticalFov,
+            targetOverlap: 0.20,
+            angularToleranceDegrees:
+                widget.stabilityConfig.angularToleranceDegrees,
+            rollUncertaintyDegrees: 0,
+            sampleCount: 1024,
+            minimumCoveragePercent: 99.5,
+            minimumRobustCoveragePercent: 98,
+            minimumPairOverlap: 0.15,
+            maximumPhotographs: 28,
+            maximumCandidates: 300,
+          ),
+        ).findBest(initialHeading: direction.heading);
+
+        if (adaptivePlan == null) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(
+                'Não encontrei um plano completo de até 28 fotos para esta lente. '
+                'Tente usar a ultrawide.',
+              ),
+            ),
+          );
+          return;
+        }
+
+        guide = SphereCaptureGuide.fromTargets([
+          for (final target in adaptivePlan.targets)
+            SphereCaptureTarget(
+              id: target.id,
+              heading: target.heading,
+              elevation: target.elevation,
+              sourcePlanId: adaptivePlan.id,
+            ),
+        ]);
+        selectedPlanId = adaptivePlan.id;
+
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                'Plano otimizado: ${guide.targets.length} fotos, '
+                'cobertura estimada de '
+                '${adaptivePlan.nominal.coveragePercent.toStringAsFixed(1)}% '
+                '(robusta: '
+                '${adaptivePlan.robust.coveragePercent.toStringAsFixed(1)}%).',
+              ),
+            ),
+          );
+        }
       }
+    } else {
+      guide = SphereCaptureGuide.fromStructured16(
+        initialHeading: direction.heading,
+      );
+      selectedPlanId = 'structured16';
     }
 
     if (kDebugMode) {
       debugPrint(
-        '[Sphere360] Plano ${useGuided16 ? 'guided16' : 'structured16'}; '
+        '[Sphere360] Plano $selectedPlanId; '
         '${guide.targets.length} fotos; FOV '
         '${horizontalFov.toStringAsFixed(2)}° x '
         '${verticalFov.toStringAsFixed(2)}°',
@@ -606,7 +661,7 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
       _activeTarget = guide
           .nearest(direction, orientation: orientation)
           ?.target;
-      _capturePlanId = useGuided16 ? 'guided16' : 'structured16';
+      _capturePlanId = selectedPlanId;
       _alignedSinceNanos = null;
       _captureReadiness = SphereCaptureReadiness.misaligned;
       _nextAllowedCaptureAtNanos = 0;
