@@ -1,5 +1,5 @@
 class CaptureLaunchState {
-  const CaptureLaunchState({this.isDiscovering = false});
+  const CaptureLaunchState({this.isBusy = false});
 
-  final bool isDiscovering;
+  final bool isBusy;
 }

@@ -87,6 +87,7 @@ class Sphere360Demo extends StatelessWidget {
               BlocProvider(
                 create: (_) => CaptureLaunchCubit(
                   cameraDiscovery: SphereCameraDiscoveryService(),
+                  cameraPermission: const SphereCameraPermissionService(),
                 ),
               ),
             ],
@@ -107,8 +108,33 @@ class _DemoHomeScreenState extends State<DemoHomeScreen> {
   SessionGalleryCubit get _sessionsCubit => context.read<SessionGalleryCubit>();
   CaptureLaunchCubit get _captureCubit => context.read<CaptureLaunchCubit>();
 
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _requestHomeCameraPermission();
+    });
+  }
+
+  Future<void> _requestHomeCameraPermission() async {
+    try {
+      final granted = await _captureCubit.requestCameraPermission();
+      if (mounted && !granted) {
+        _showError('Permita o acesso à câmera para iniciar uma captura.');
+      }
+    } catch (error) {
+      if (mounted) _showError('Não foi possível solicitar a câmera: $error');
+    }
+  }
+
   Future<void> _startCapture() async {
     try {
+      final permissionGranted = await _captureCubit.requestCameraPermission();
+      if (!mounted) return;
+      if (!permissionGranted) {
+        _showError('Permita o acesso à câmera para iniciar uma captura.');
+        return;
+      }
       final options = await _captureCubit.discoverCameras();
       if (!mounted) return;
       if (options.isEmpty) {
@@ -208,8 +234,8 @@ class _DemoHomeScreenState extends State<DemoHomeScreen> {
     body: _buildBody(),
     floatingActionButton: BlocBuilder<CaptureLaunchCubit, CaptureLaunchState>(
       builder: (context, state) => FloatingActionButton.extended(
-        onPressed: state.isDiscovering ? null : _startCapture,
-        icon: state.isDiscovering
+        onPressed: state.isBusy ? null : _startCapture,
+        icon: state.isBusy
             ? const SizedBox(
                 width: 20,
                 height: 20,
