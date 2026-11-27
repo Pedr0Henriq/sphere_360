@@ -107,7 +107,6 @@ class SphereIncrementalPreview extends StatefulWidget {
     required this.orientation,
     required this.horizontalFov,
     required this.verticalFov,
-    this.onReady,
     this.onMetrics,
   });
 
@@ -115,7 +114,6 @@ class SphereIncrementalPreview extends StatefulWidget {
   final SphereOrientation? orientation;
   final double horizontalFov;
   final double verticalFov;
-  final ValueChanged<bool>? onReady;
   final ValueChanged<SphereIncrementalPreviewMetrics>? onMetrics;
 
   @override
@@ -168,7 +166,6 @@ class _SphereIncrementalPreviewState extends State<SphereIncrementalPreview> {
       );
       if (mounted) {
         setState(() => _program = program);
-        _notifyReady();
       }
     } catch (error) {
       debugPrint('[Sphere360][IncrementalPreview] shader indisponível: $error');
@@ -215,7 +212,6 @@ class _SphereIncrementalPreviewState extends State<SphereIncrementalPreview> {
     }
     if (mounted) {
       setState(() {});
-      _notifyReady();
     }
     widget.onMetrics?.call(
       SphereIncrementalPreviewMetrics(
@@ -223,17 +219,6 @@ class _SphereIncrementalPreviewState extends State<SphereIncrementalPreview> {
         integratedPhotographs: _atlas.integratedPhotographs,
         failedPhotographs: _atlas.failedPhotographs,
       ),
-    );
-  }
-
-  void _notifyReady() {
-    final hasAllFrames =
-        widget.frames.isNotEmpty &&
-        widget.frames.every(
-          (frame) => _integratedFramePaths.contains(frame.path),
-        );
-    widget.onReady?.call(
-      _program != null && _atlasImage != null && hasAllFrames,
     );
   }
 
@@ -245,14 +230,11 @@ class _SphereIncrementalPreviewState extends State<SphereIncrementalPreview> {
 
   @override
   Widget build(BuildContext context) {
-    final atlasIsCurrent =
-        widget.frames.isNotEmpty &&
-        widget.frames.every(
-          (frame) => _integratedFramePaths.contains(frame.path),
-        );
     return CustomPaint(
       painter: _SphereIncrementalPainter(
-        atlas: atlasIsCurrent ? _atlasImage : null,
+        // Keep rendering the last completed atlas while the next capture is
+        // integrated. Its view still follows the live camera orientation.
+        atlas: _atlasImage,
         orientation: widget.orientation,
         horizontalFov: widget.horizontalFov,
         verticalFov: widget.verticalFov,
@@ -288,8 +270,6 @@ class _SphereIncrementalPainter extends CustomPainter {
     // mudam somente o ponto de vista, nunca a posição dos frames no atlas.
     final shader = program?.fragmentShader();
     if (shader == null) {
-      // A tela de captura mantém a última foto como fallback até o shader
-      // estar pronto; não cobre esse fallback com um quadro preto.
       return;
     }
     shader.setImageSampler(0, image);

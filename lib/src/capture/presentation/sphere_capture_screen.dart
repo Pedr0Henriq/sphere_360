@@ -96,7 +96,6 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
   SphereVisualValidationReport? _visualValidationReport;
   SphereCaptureCoverageReport? _coverageReport;
   bool _visualValidationInProgress = false;
-  bool _incrementalPreviewReady = false;
 
   String? _error;
 
@@ -146,7 +145,6 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
 
       setState(() {
         _frames.removeLast();
-        _incrementalPreviewReady = false;
 
         final targetId = frame.targetId;
         final guide = _guide;
@@ -258,25 +256,6 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
           children: [
             const ColoredBox(color: Colors.black),
 
-            if (_frames.isNotEmpty && !_incrementalPreviewReady)
-              Positioned.fill(
-                child: Image.file(
-                  File(_frames.last.path),
-                  fit: BoxFit.cover,
-                  gaplessPlayback: true,
-                  errorBuilder: (_, _, _) => const ColoredBox(
-                    color: Colors.black,
-                    child: Center(
-                      child: Icon(
-                        Icons.broken_image_outlined,
-                        color: Colors.white54,
-                        size: 40,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-
             if (_frames.isNotEmpty)
               Positioned.fill(
                 child: SphereIncrementalPreview(
@@ -284,10 +263,6 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
                   orientation: orientation,
                   horizontalFov: _captureHorizontalFov ?? 60,
                   verticalFov: _captureVerticalFov ?? 80,
-                  onReady: (ready) {
-                    if (!mounted || _incrementalPreviewReady == ready) return;
-                    setState(() => _incrementalPreviewReady = ready);
-                  },
                 ),
               ),
 
@@ -978,7 +953,6 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
       if (!mounted) return;
 
       setState(() {
-        _incrementalPreviewReady = false;
         _frames.add(
           SphereCapturedFrame(
             path: savedImage.path,
