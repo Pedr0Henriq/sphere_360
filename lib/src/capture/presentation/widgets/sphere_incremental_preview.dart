@@ -15,7 +15,7 @@ import '../../../orientation/sphere_orientation.dart';
 /// O atlas é equiretangular e a seleção em regiões de sobreposição é
 /// determinística: a primeira fotografia integrada mantém seus pixels.
 class SphereIncrementalAtlas {
-  SphereIncrementalAtlas({this.width = 2048, this.height = 1024})
+  SphereIncrementalAtlas({this.width = 1024, this.height = 512})
     : _rgb = Uint8List(width * height * 3),
       _coverage = Uint8List(width * height),
       _sources = Uint16List(width * height);
@@ -137,6 +137,9 @@ class _SphereIncrementalPreviewState extends State<SphereIncrementalPreview> {
   final SphereIncrementalAtlas _atlas = SphereIncrementalAtlas();
   final Set<String> _integratedFramePaths = <String>{};
   ui.Image? _atlasImage;
+  ui.Image? _pendingPhotoImage;
+  SphereOrientation? _pendingPhotoOrientation;
+  String? _pendingPhotoPath;
   ui.FragmentProgram? _program;
   Future<void>? _integration;
   String? _lastFrameKey;
@@ -147,6 +150,7 @@ class _SphereIncrementalPreviewState extends State<SphereIncrementalPreview> {
     final key = widget.frames.map((frame) => frame.path).join('|');
     if (key != _lastFrameKey) {
       _lastFrameKey = key;
+      unawaited(_loadLatestPhoto());
       _queueNewFrames();
     }
   }
@@ -155,6 +159,7 @@ class _SphereIncrementalPreviewState extends State<SphereIncrementalPreview> {
   void initState() {
     super.initState();
     _lastFrameKey = widget.frames.map((frame) => frame.path).join('|');
+    unawaited(_loadLatestPhoto());
     _queueNewFrames();
     _loadShader();
   }
@@ -204,6 +209,12 @@ class _SphereIncrementalPreviewState extends State<SphereIncrementalPreview> {
         _atlasImage?.dispose();
         _atlasImage = atlasImage;
         _integratedFramePaths.add(frame.path);
+        if (_pendingPhotoPath == frame.path) {
+          _pendingPhotoImage?.dispose();
+          _pendingPhotoImage = null;
+          _pendingPhotoOrientation = null;
+          _pendingPhotoPath = null;
+        }
       } catch (error, stackTrace) {
         _atlas.failedPhotographs++;
         debugPrint('[Sphere360][IncrementalPreview] falha: $error');
@@ -222,9 +233,39 @@ class _SphereIncrementalPreviewState extends State<SphereIncrementalPreview> {
     );
   }
 
+  Future<void> _loadLatestPhoto() async {
+    if (widget.frames.isEmpty) return;
+    final frame = widget.frames.last;
+    if (frame.path == _pendingPhotoPath ||
+        _integratedFramePaths.contains(frame.path)) {
+      return;
+    }
+
+    try {
+      final bytes = await _readFileBytes(frame.path);
+      final image = await _decode(bytes);
+      if (!mounted ||
+          widget.frames.last.path != frame.path ||
+          _integratedFramePaths.contains(frame.path)) {
+        image.dispose();
+        return;
+      }
+      _pendingPhotoImage?.dispose();
+      _pendingPhotoImage = image;
+      _pendingPhotoOrientation = frame.orientation;
+      _pendingPhotoPath = frame.path;
+      setState(() {});
+    } catch (error) {
+      debugPrint(
+        '[Sphere360][IncrementalPreview] prévia imediata falhou: $error',
+      );
+    }
+  }
+
   @override
   void dispose() {
     _atlasImage?.dispose();
+    _pendingPhotoImage?.dispose();
     super.dispose();
   }
 
@@ -235,6 +276,8 @@ class _SphereIncrementalPreviewState extends State<SphereIncrementalPreview> {
         // Keep rendering the last completed atlas while the next capture is
         // integrated. Its view still follows the live camera orientation.
         atlas: _atlasImage,
+        pendingPhoto: _pendingPhotoImage,
+        pendingPhotoOrientation: _pendingPhotoOrientation,
         orientation: widget.orientation,
         horizontalFov: widget.horizontalFov,
         verticalFov: widget.verticalFov,
@@ -248,6 +291,8 @@ class _SphereIncrementalPreviewState extends State<SphereIncrementalPreview> {
 class _SphereIncrementalPainter extends CustomPainter {
   const _SphereIncrementalPainter({
     required this.atlas,
+    required this.pendingPhoto,
+    required this.pendingPhotoOrientation,
     required this.orientation,
     required this.horizontalFov,
     required this.verticalFov,
@@ -255,6 +300,8 @@ class _SphereIncrementalPainter extends CustomPainter {
   });
 
   final ui.Image? atlas;
+  final ui.Image? pendingPhoto;
+  final SphereOrientation? pendingPhotoOrientation;
   final SphereOrientation? orientation;
   final double horizontalFov;
   final double verticalFov;
@@ -264,8 +311,51 @@ class _SphereIncrementalPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final image = atlas;
     final pose = orientation;
-    if (image == null || pose == null || size.isEmpty) return;
+    if (pose == null || size.isEmpty) return;
 
+    final photo = pendingPhoto;
+    final photoPose = pendingPhotoOrientation;
+    final showPendingPhoto =
+        photo != null &&
+        photoPose != null &&
+        _isNearCapturePose(pose, photoPose, horizontalFov, verticalFov);
+
+    if (image != null) {
+      _paintAtlas(canvas, size, image, pose);
+    }
+
+    // Immediately replace the black view with the new photograph while its
+    // equirectangular projection is being integrated in the background.
+    if (showPendingPhoto) {
+      final fitted = applyBoxFit(
+        BoxFit.cover,
+        Size(photo.width.toDouble(), photo.height.toDouble()),
+        size,
+      );
+      final source = Alignment.center.inscribe(
+        fitted.source,
+        Offset.zero & Size(photo.width.toDouble(), photo.height.toDouble()),
+      );
+      final destination = Alignment.center.inscribe(
+        fitted.destination,
+        Offset.zero & size,
+      );
+      canvas.drawImageRect(
+        photo,
+        source,
+        destination,
+        Paint()..filterQuality = FilterQuality.medium,
+      );
+      return;
+    }
+  }
+
+  void _paintAtlas(
+    Canvas canvas,
+    Size size,
+    ui.Image image,
+    SphereOrientation pose,
+  ) {
     // A textura equiretangular é amostrada pelo shader; yaw/pitch/roll
     // mudam somente o ponto de vista, nunca a posição dos frames no atlas.
     final shader = program?.fragmentShader();
@@ -285,11 +375,49 @@ class _SphereIncrementalPainter extends CustomPainter {
     canvas.drawRect(Offset.zero & size, Paint()..shader = shader);
   }
 
+  bool _isNearCapturePose(
+    SphereOrientation current,
+    SphereOrientation captured,
+    double horizontalFov,
+    double verticalFov,
+  ) {
+    final currentNorm = math.sqrt(
+      current.w * current.w +
+          current.x * current.x +
+          current.y * current.y +
+          current.z * current.z,
+    );
+    final capturedNorm = math.sqrt(
+      captured.w * captured.w +
+          captured.x * captured.x +
+          captured.y * captured.y +
+          captured.z * captured.z,
+    );
+    if (currentNorm == 0 || capturedNorm == 0) return false;
+    final dot =
+        ((current.w * captured.w +
+                    current.x * captured.x +
+                    current.y * captured.y +
+                    current.z * captured.z) /
+                (currentNorm * capturedNorm))
+            .abs()
+            .clamp(0.0, 1.0);
+    final angle = 2 * math.acos(dot);
+    final tanH = math.tan(horizontalFov * math.pi / 360);
+    final tanV = math.tan(verticalFov * math.pi / 360);
+    final halfDiagonal = math.atan(math.sqrt(tanH * tanH + tanV * tanV));
+    return angle <= halfDiagonal;
+  }
+
   @override
   bool shouldRepaint(covariant _SphereIncrementalPainter oldDelegate) =>
       oldDelegate.atlas != atlas ||
+      oldDelegate.pendingPhoto != pendingPhoto ||
+      oldDelegate.pendingPhotoOrientation != pendingPhotoOrientation ||
       oldDelegate.orientation != orientation ||
-      oldDelegate.program != program;
+      oldDelegate.program != program ||
+      oldDelegate.horizontalFov != horizontalFov ||
+      oldDelegate.verticalFov != verticalFov;
 }
 
 Future<Uint8List> _readFileBytes(String path) async {

@@ -91,6 +91,7 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
   bool _isLoading = true;
   bool _isCapturing = false;
   bool _isFinishing = false;
+  bool _isPlanningCapture = false;
   String _capturePlanId = 'fov';
   String? _finishingMessage;
   SphereVisualValidationReport? _visualValidationReport;
@@ -243,8 +244,6 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
         final imageRect = Offset.zero & ui.Size(width, height);
         final readiness = _captureReadiness;
         final targetReady = readiness == SphereCaptureReadiness.ready;
-        // A cor azul representa que a direção óptica está alinhada. O verde
-        // só aparece quando direção, roll e estabilidade estão aprovados.
         final targetAligned =
             match != null &&
             match.errorDegrees <=
@@ -297,10 +296,20 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
                       height: 32,
                       decoration: BoxDecoration(
                         shape: BoxShape.circle,
-                        color:
-                            item.target.id == match?.target.id && targetAligned
-                            ? Colors.green
+                        color: item.target.id == match?.target.id
+                            ? targetAligned
+                                  ? Colors.green
+                                  : Colors.amber
                             : Colors.white,
+                      ),
+                      alignment: Alignment.center,
+                      child: Text(
+                        '${guide.targets.indexOf(item.target) + 1}',
+                        style: const TextStyle(
+                          color: Colors.black87,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w800,
+                        ),
                       ),
                     ),
                   ),
@@ -360,12 +369,11 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
                 bottom: 12,
                 left: 12,
                 right: 12,
-                height: math.min(240.0, constraints.maxHeight * 0.40),
-                child: IgnorePointer(
-                  child: SphereCoveragePanel(
-                    guide: guide,
-                    activeTargetId: _activeTarget?.id,
-                  ),
+                height: math.min(320.0, constraints.maxHeight * 0.48),
+                child: SphereCoveragePanel(
+                  guide: guide,
+                  activeTargetId: _activeTarget?.id,
+                  activeTargetAligned: targetAligned,
                 ),
               ),
           ],
@@ -516,7 +524,21 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
     debugPrint('[Sphere360] Captura aguardando: $reason');
   }
 
-  void _startGuidedCapture() {
+  Future<void> _startGuidedCapture() async {
+    if (_isPlanningCapture) return;
+    setState(() => _isPlanningCapture = true);
+    // Aguarda o frame para que o indicador apareça antes do cálculo síncrono.
+    await WidgetsBinding.instance.endOfFrame;
+    if (!mounted) return;
+
+    try {
+      _prepareGuidedCapture();
+    } finally {
+      if (mounted) setState(() => _isPlanningCapture = false);
+    }
+  }
+
+  void _prepareGuidedCapture() {
     final orientation = _orientation;
     final optics = _cameraOptics;
 
@@ -736,8 +758,31 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
     final orientation = _orientation;
 
     if (guide == null) {
+      if (_isPlanningCapture) {
+        return const Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SizedBox(
+              width: 28,
+              height: 28,
+              child: CircularProgressIndicator(
+                strokeWidth: 3,
+                color: Colors.amber,
+              ),
+            ),
+            SizedBox(height: 10),
+            Text(
+              'Calculando o campo de visão e os alvos…',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: Colors.white),
+            ),
+          ],
+        );
+      }
       return OutlinedButton.icon(
-        onPressed: orientation == null ? null : _startGuidedCapture,
+        onPressed: orientation == null || _isPlanningCapture
+            ? null
+            : _startGuidedCapture,
         icon: const Icon(Icons.explore),
         label: const Text('Iniciar captura guiada'),
       );

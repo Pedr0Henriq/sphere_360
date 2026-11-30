@@ -51,7 +51,7 @@ internal class SphereReferencePanoramaGenerator {
                 orientation.getDouble("w"), orientation.getDouble("x"),
                 orientation.getDouble("y"), orientation.getDouble("z"),
             ).normalized()
-            val k = intrinsics(manifest, calibration, bitmap)
+            val k = intrinsics(manifest, calibration, bitmap, path)
             bitmap.recycle()
             frames += Frame(path, q, k)
         }
@@ -392,7 +392,90 @@ internal class SphereReferencePanoramaGenerator {
         return (sqrt(dr*dr + dg*dg + db*db) / 441.6729559).toFloat()
     }
 
-    private fun intrinsics(session: JSONObject, calibration: JSONObject?, bitmap: Bitmap): K { val raw=calibration?.optJSONArray("intrinsicCalibration"); if(raw!=null&&raw.length()>=4){val fx=raw.getDouble(0);val fy=raw.getDouble(1);val cx=raw.getDouble(2);val cy=raw.getDouble(3);val rw=calibration.optInt("jpegWidth",bitmap.height);val rh=calibration.optInt("jpegHeight",bitmap.width);if(bitmap.width==rh&&bitmap.height==rw)return K(fy,fx,rh-1-cy,cx);return K(fx,fy,cx,cy)};return K(bitmap.width/(2*kotlin.math.tan(Math.toRadians(session.getDouble("horizontalFov")/2))),bitmap.height/(2*kotlin.math.tan(Math.toRadians(session.getDouble("verticalFov")/2))),(bitmap.width-1)/2.0,(bitmap.height-1)/2.0) }
+    private fun intrinsics(
+        session: JSONObject,
+        calibration: JSONObject?,
+        bitmap: Bitmap,
+        imageFile: File,
+    ): K {
+        val raw = calibration?.optJSONArray("intrinsicCalibration")
+        if (raw == null || raw.length() < 4) {
+            return K(
+                bitmap.width / (2 * kotlin.math.tan(Math.toRadians(session.getDouble("horizontalFov") / 2))),
+                bitmap.height / (2 * kotlin.math.tan(Math.toRadians(session.getDouble("verticalFov") / 2))),
+                (bitmap.width - 1) / 2.0,
+                (bitmap.height - 1) / 2.0,
+            )
+        }
+
+        var referenceWidth = calibration.optInt("jpegWidth", 0)
+        var referenceHeight = calibration.optInt("jpegHeight", 0)
+        if (referenceWidth <= 0 || referenceHeight <= 0) {
+            val activeArray = calibration.optJSONArray("activeArray")
+            if (activeArray != null && activeArray.length() >= 4) {
+                referenceWidth = activeArray.getInt(2) - activeArray.getInt(0)
+                referenceHeight = activeArray.getInt(3) - activeArray.getInt(1)
+            }
+        }
+        if (referenceWidth <= 0 || referenceHeight <= 0) {
+            referenceWidth = bitmap.width
+            referenceHeight = bitmap.height
+        }
+
+        var fx = raw.getDouble(0)
+        var fy = raw.getDouble(1)
+        var cx = raw.getDouble(2)
+        var cy = raw.getDouble(3)
+
+        val exifOrientation = ExifInterface(imageFile.path).getAttributeInt(
+            ExifInterface.TAG_ORIENTATION,
+            ExifInterface.ORIENTATION_NORMAL,
+        )
+        val rotated = bitmap.width < bitmap.height && referenceWidth > referenceHeight
+        if (rotated) {
+            val oldFx = fx
+            val oldCx = cx
+            when (exifOrientation) {
+                ExifInterface.ORIENTATION_ROTATE_270 -> {
+                    fx = fy
+                    fy = oldFx
+                    cx = cy
+                    cy = referenceWidth - 1.0 - oldCx
+                }
+                else -> {
+                    fx = fy
+                    fy = oldFx
+                    cx = referenceHeight - 1.0 - cy
+                    cy = oldCx
+                }
+            }
+            val oldWidth = referenceWidth
+            referenceWidth = referenceHeight
+            referenceHeight = oldWidth
+        }
+
+        // CameraX may deliver a 16:9 JPEG from a 4:3 active array. Intrinsics
+        // describe the full array, while the JPEG has already center-cropped
+        // it. Apply that crop to the principal point before scaling to pixels.
+        val imageAspect = bitmap.width.toDouble() / bitmap.height
+        val referenceAspect = referenceWidth.toDouble() / referenceHeight
+        if (referenceAspect > imageAspect) {
+            val croppedWidth = referenceHeight * imageAspect
+            cx -= (referenceWidth - croppedWidth) / 2.0
+            referenceWidth = croppedWidth.toInt()
+        } else if (referenceAspect < imageAspect) {
+            val croppedHeight = referenceWidth / imageAspect
+            cy -= (referenceHeight - croppedHeight) / 2.0
+            referenceHeight = croppedHeight.toInt()
+        }
+
+        // Camera intrinsics are expressed in sensor/JPEG pixels. CameraX can
+        // return a smaller JPEG than the active array, so scale focal lengths
+        // and principal point to the decoded image before projecting it.
+        val scaleX = bitmap.width.toDouble() / referenceWidth
+        val scaleY = bitmap.height.toDouble() / referenceHeight
+        return K(fx * scaleX, fy * scaleY, cx * scaleX, cy * scaleY)
+    }
     private fun resolveFramePath(dir:File,raw:String):File { val direct=File(raw); if(direct.isFile)return direct; val byName=File(dir,direct.name); if(byName.isFile)return byName; return File(dir,raw) }
     private fun loadOrientedBitmap(file:File):Bitmap { val source=BitmapFactory.decodeFile(file.path)?:error("Não foi possível decodificar ${file.path}"); val exif=ExifInterface(file.path); val m=Matrix(); when(exif.getAttributeInt(ExifInterface.TAG_ORIENTATION,ExifInterface.ORIENTATION_NORMAL)){ExifInterface.ORIENTATION_ROTATE_90->m.postRotate(90f);ExifInterface.ORIENTATION_ROTATE_180->m.postRotate(180f);ExifInterface.ORIENTATION_ROTATE_270->m.postRotate(270f);ExifInterface.ORIENTATION_FLIP_HORIZONTAL->m.setScale(-1f,1f);ExifInterface.ORIENTATION_FLIP_VERTICAL->m.setScale(1f,-1f)}; if(m.isIdentity)return source; val out=Bitmap.createBitmap(source,0,0,source.width,source.height,m,true);if(out!==source)source.recycle();return out }
     private fun writeGpano(file:File,width:Int,height:Int){val xmp="<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><rdf:Description rdf:about=\"\" xmlns:GPano=\"http://ns.google.com/photos/1.0/panorama/\" GPano:UsePanoramaViewer=\"True\" GPano:ProjectionType=\"equirectangular\" GPano:FullPanoWidthPixels=\"$width\" GPano:FullPanoHeightPixels=\"$height\" GPano:CroppedAreaImageWidthPixels=\"$width\" GPano:CroppedAreaImageHeightPixels=\"$height\" GPano:CroppedAreaLeftPixels=\"0\" GPano:CroppedAreaTopPixels=\"0\" /></rdf:RDF></x:xmpmeta>".toByteArray();val payload="http://ns.adobe.com/xap/1.0/\u0000".toByteArray()+xmp;val bytes=file.readBytes();file.outputStream().use{it.write(byteArrayOf(0xff.toByte(),0xd8.toByte(),0xff.toByte(),0xe1.toByte()));it.write(byteArrayOf(((payload.size+2) shr 8).toByte(),(payload.size+2).toByte()));it.write(payload);it.write(bytes,2,bytes.size-2)} }

@@ -5,11 +5,13 @@ import '../../guidance/sphere_capture_guide.dart';
 class SphereCoveragePanel extends StatelessWidget {
   final SphereCaptureGuide guide;
   final String? activeTargetId;
+  final bool activeTargetAligned;
 
   const SphereCoveragePanel({
     super.key,
     required this.guide,
     required this.activeTargetId,
+    required this.activeTargetAligned,
   });
 
   @override
@@ -53,7 +55,26 @@ class SphereCoveragePanel extends StatelessWidget {
             color: Colors.greenAccent,
           ),
 
-          const SizedBox(height: 12),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Container(
+                width: 12,
+                height: 12,
+                decoration: BoxDecoration(
+                  color: activeTargetAligned ? Colors.green : Colors.amber,
+                  shape: BoxShape.circle,
+                ),
+              ),
+              const SizedBox(width: 6),
+              Text(
+                activeTargetAligned ? 'Alvo atual alinhado' : 'Alvo atual',
+                style: const TextStyle(color: Colors.white70, fontSize: 11),
+              ),
+            ],
+          ),
+
+          const SizedBox(height: 8),
 
           Expanded(
             child: ListView.builder(
@@ -97,8 +118,7 @@ class SphereCoveragePanel extends StatelessWidget {
               spacing: 4,
               runSpacing: 4,
               children: [
-                for (final target in targets)
-                  Icon(_iconFor(target), size: 17, color: _colorFor(target)),
+                for (final target in targets) _buildTargetMarker(target),
               ],
             ),
           ),
@@ -107,27 +127,43 @@ class SphereCoveragePanel extends StatelessWidget {
     );
   }
 
-  IconData _iconFor(SphereCaptureTarget target) {
-    if (guide.isCaptured(target.id)) {
-      return Icons.check_circle;
-    }
+  Widget _buildTargetMarker(SphereCaptureTarget target) {
+    final captured = guide.isCaptured(target.id);
+    final active = target.id == activeTargetId;
+    final activeColor = activeTargetAligned ? Colors.green : Colors.amber;
+    final number = guide.targets.indexOf(target) + 1;
 
-    if (target.id == activeTargetId) {
-      return Icons.radio_button_checked;
-    }
-
-    return Icons.radio_button_unchecked;
-  }
-
-  Color _colorFor(SphereCaptureTarget target) {
-    if (guide.isCaptured(target.id)) {
-      return Colors.greenAccent;
-    }
-
-    if (target.id == activeTargetId) {
-      return Colors.orangeAccent;
-    }
-
-    return Colors.white54;
+    return Container(
+      width: 25,
+      height: 25,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        color: active
+            ? activeColor
+            : captured
+            ? Colors.greenAccent.withValues(alpha: 0.25)
+            : Colors.white.withValues(alpha: 0.08),
+        border: Border.all(
+          color: active
+              ? activeColor
+              : captured
+              ? Colors.greenAccent
+              : Colors.white38,
+        ),
+      ),
+      child: Text(
+        '$number',
+        style: TextStyle(
+          color: active
+              ? Colors.black87
+              : captured
+              ? Colors.greenAccent
+              : Colors.white70,
+          fontSize: 10,
+          fontWeight: active ? FontWeight.w800 : FontWeight.w600,
+        ),
+      ),
+    );
   }
 }
