@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -43,6 +44,29 @@ void main() {
     await sessionStore.saveSession(session);
     return session;
   }
+
+  test(
+    'vídeo finalizado aparece na galeria sem fotografias auxiliares',
+    () async {
+      final sessionStore = store();
+      final dir = await sessionStore.sessionDirectory('video-session');
+      final video = File('${dir.path}/capture.mp4');
+      await video.writeAsBytes([0, 1, 2, 3]);
+      expect(await sessionStore.listSessions(), isEmpty);
+      await File('${dir.path}/session.json').writeAsString(
+        jsonEncode({
+          'captureMode': 'video',
+          'frameCount': 123,
+          'coverageComplete': false,
+        }),
+      );
+      final entry = (await sessionStore.listSessions()).single;
+      expect(entry.videoPath, video.path);
+      expect(entry.videoFrameCount, 123);
+      expect(entry.videoCoverageComplete, isFalse);
+      expect(entry.framePaths, isEmpty);
+    },
+  );
 
   test('duas sessões independentes permanecem na listagem', () async {
     final first = store();

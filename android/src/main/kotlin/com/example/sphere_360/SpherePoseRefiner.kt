@@ -53,6 +53,7 @@ internal class SpherePoseRefiner(
         val minMatches: Int = 16,
         val minInliers: Int = 12,
         val ransacThresholdDegrees: Double = 2.0,
+        val ransacIterations: Int = 240,
         val maxSensorDeviationDegrees: Double = 6.0,
         val maxCorrectionDegrees: Double = 5.0,
         val minPairCoverageSamples: Int = 10,
@@ -167,6 +168,9 @@ internal class SpherePoseRefiner(
 
     // Kept separate so tests can exercise the graph acceptance without images.
     internal fun optimizeForTest(original: List<Quaternion>, edges: List<RelativeConstraint>): List<Quaternion> =
+        optimizeConstraints(original, edges)
+
+    internal fun optimizeConstraints(original: List<Quaternion>, edges: List<RelativeConstraint>): List<Quaternion> =
         optimize(original, edges.map { Edge(it.from, it.to, it.rotation, it.weight) })
 
     internal fun angleForTest(a: Quaternion, b: Quaternion): Double = Math.toDegrees(angle(a, b))
@@ -177,7 +181,7 @@ internal class SpherePoseRefiner(
         fun release() = descriptors.release()
     }
     private data class Edge(val from: Int, val to: Int, val rotation: Quaternion, val weight: Int, val matches: Int = weight)
-    private data class Estimate(val rotation: Quaternion, val inliers: List<Int>)
+    internal data class Estimate(val rotation: Quaternion, val inliers: List<Int>)
     private data class Observation(val from: Int, val to: Int, val fromBearing: Vec, val toBearing: Vec)
 
     private fun extract(frame: InputFrame, orb: ORB): Features {
@@ -238,10 +242,10 @@ internal class SpherePoseRefiner(
         return u in 0.0..(frame.intrinsics.cx * 2.0) && v in 0.0..(frame.intrinsics.cy * 2.0)
     }
 
-    private fun estimateRotation(from: List<Vec>, to: List<Vec>, seed: Int): Estimate? {
+    internal fun estimateRotation(from: List<Vec>, to: List<Vec>, seed: Int): Estimate? {
         if (from.size != to.size || from.size < 3) return null
         val random = java.util.Random(seed.toLong()); var best: Quaternion? = null; var bestInliers = emptyList<Int>()
-        repeat(240) {
+        repeat(config.ransacIterations) {
             val chosen = IntArray(3) { random.nextInt(from.size) }.toSet()
             if (chosen.size < 3) return@repeat
             val candidate = wahba(chosen.map { from[it] }, chosen.map { to[it] })
@@ -258,9 +262,9 @@ internal class SpherePoseRefiner(
         val s = Array(3) { DoubleArray(3) }
         from.indices.forEach { i ->
             val a = from[i]; val b = to[i]
-            s[0][0] += b.x*a.x; s[0][1] += b.x*a.y; s[0][2] += b.x*a.z
-            s[1][0] += b.y*a.x; s[1][1] += b.y*a.y; s[1][2] += b.y*a.z
-            s[2][0] += b.z*a.x; s[2][1] += b.z*a.y; s[2][2] += b.z*a.z
+            s[0][0] += a.x*b.x; s[0][1] += a.x*b.y; s[0][2] += a.x*b.z
+            s[1][0] += a.y*b.x; s[1][1] += a.y*b.y; s[1][2] += a.y*b.z
+            s[2][0] += a.z*b.x; s[2][1] += a.z*b.y; s[2][2] += a.z*b.z
         }
         val tr = s[0][0] + s[1][1] + s[2][2]
         val n = arrayOf(

@@ -1,15 +1,7 @@
-# sphere_360
+# Sphere360
 
-A new Flutter plugin project.
+Plugin Flutter para captura guiada e geração offline de panoramas esféricos. A POC Android usa vídeo contínuo e gera JPEG equiretangular 2048 × 1024 com GPano.
 
-## Getting Started
+Use `SphereCaptureScreen` com callbacks de conclusão e cancelamento. `SpherePanoramaService` executa a composição no dispositivo. O projeto em `example` inclui a captura, a análise de vídeo, a galeria e o visualizador.
 
-This project is a starting point for a Flutter
-[plug-in package](https://flutter.dev/to/develop-plugins),
-a specialized package that includes platform-specific implementation code for
-Android and/or iOS.
-
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
-
+Consulte a [arquitetura e o roteiro de validação no Android](docs/video-capture.md) para compilar, diagnosticar câmeras e coletar os artefatos.

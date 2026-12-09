@@ -21,8 +21,7 @@ internal class CameraOpticsReader(context: Context) {
      */
     fun discoverAdditionalCameras(): List<Map<String, Any?>> {
         val advertisedIds = cameraManager.cameraIdList.toSet()
-        val candidateIds = (advertisedIds + (2..9).map { it.toString() })
-            .toSet()
+        val candidateIds = candidateIds(advertisedIds)
         val results = mutableListOf<Map<String, Any?>>()
 
         for (cameraId in candidateIds.sorted()) {
@@ -138,6 +137,11 @@ internal class CameraOpticsReader(context: Context) {
         }
 
         return results
+    }
+
+    companion object {
+        fun candidateIds(advertisedIds: Set<String>, preferredId: String? = null): Set<String> =
+            advertisedIds + (2..9).map(Int::toString) + listOfNotNull(preferredId)
     }
 
     fun read(cameraId: String): Map<String, Any?> {

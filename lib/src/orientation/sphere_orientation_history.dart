@@ -63,8 +63,7 @@ class SphereOrientationHistory {
       }
       final gap = after.timestampNanos - before.timestampNanos;
       if (gap <= 0 || gap > maxInterpolationGapNanos) return null;
-      final fraction =
-          (exposureTimestampNanos - before.timestampNanos) / gap;
+      final fraction = (exposureTimestampNanos - before.timestampNanos) / gap;
       return SphereOrientationSelection(
         orientation: _slerp(before, after, fraction),
         orientationTimestampNanos: exposureTimestampNanos,
@@ -102,6 +101,11 @@ class SphereOrientationHistory {
   ) {
     final a = _normalize(first);
     var b = _normalize(second);
+    final firstSpeed = a.angularVelocityDegreesPerSecond;
+    final secondSpeed = b.angularVelocityDegreesPerSecond;
+    final speed = firstSpeed != null && secondSpeed != null
+        ? firstSpeed + fraction * (secondSpeed - firstSpeed)
+        : null;
     var dot = a.w * b.w + a.x * b.x + a.y * b.y + a.z * b.z;
     if (dot < 0) {
       b = SphereOrientation(
@@ -116,30 +120,39 @@ class SphereOrientationHistory {
     dot = dot.clamp(-1.0, 1.0).toDouble();
 
     if (dot > 0.9995) {
-      return _normalize(SphereOrientation(
-        w: a.w + fraction * (b.w - a.w),
-        x: a.x + fraction * (b.x - a.x),
-        y: a.y + fraction * (b.y - a.y),
-        z: a.z + fraction * (b.z - a.z),
-        timestampNanos: (first.timestampNanos +
-                ((second.timestampNanos - first.timestampNanos) * fraction))
-            .round(),
-      ));
+      return _normalize(
+        SphereOrientation(
+          w: a.w + fraction * (b.w - a.w),
+          x: a.x + fraction * (b.x - a.x),
+          y: a.y + fraction * (b.y - a.y),
+          z: a.z + fraction * (b.z - a.z),
+          angularVelocityDegreesPerSecond: speed,
+          timestampNanos:
+              (first.timestampNanos +
+                      ((second.timestampNanos - first.timestampNanos) *
+                          fraction))
+                  .round(),
+        ),
+      );
     }
 
     final theta = math.acos(dot);
     final sine = math.sin(theta);
     final firstWeight = math.sin((1 - fraction) * theta) / sine;
     final secondWeight = math.sin(fraction * theta) / sine;
-    return _normalize(SphereOrientation(
-      w: firstWeight * a.w + secondWeight * b.w,
-      x: firstWeight * a.x + secondWeight * b.x,
-      y: firstWeight * a.y + secondWeight * b.y,
-      z: firstWeight * a.z + secondWeight * b.z,
-      timestampNanos: (first.timestampNanos +
-              ((second.timestampNanos - first.timestampNanos) * fraction))
-          .round(),
-    ));
+    return _normalize(
+      SphereOrientation(
+        w: firstWeight * a.w + secondWeight * b.w,
+        x: firstWeight * a.x + secondWeight * b.x,
+        y: firstWeight * a.y + secondWeight * b.y,
+        z: firstWeight * a.z + secondWeight * b.z,
+        angularVelocityDegreesPerSecond: speed,
+        timestampNanos:
+            (first.timestampNanos +
+                    ((second.timestampNanos - first.timestampNanos) * fraction))
+                .round(),
+      ),
+    );
   }
 
   static SphereOrientation _normalize(SphereOrientation value) {

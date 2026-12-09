@@ -9,7 +9,7 @@ import '../../camera/models/sphere_camera_calibration.dart';
 import '../models/sphere_capture_session.dart';
 import '../models/sphere_stored_session.dart';
 
-/// Persiste e consulta as fotografias capturadas pelo plugin.
+/// Persiste e consulta sessões de captura do plugin.
 class SphereSessionStore {
   const SphereSessionStore({
     this.documentsDirectoryProvider,
@@ -257,7 +257,11 @@ class SphereSessionStore {
                 .toList()
               ..sort();
 
-        if (frames.isEmpty) continue;
+        final video = File('${entry.path}/capture.mp4');
+        final videoManifest = await video.exists()
+            ? await _readVideoManifest(entry)
+            : null;
+        if (frames.isEmpty && videoManifest == null) continue;
         seenIds.add(id);
 
         final modifiedAt = await _latestModification(files, entry);
@@ -266,7 +270,9 @@ class SphereSessionStore {
         result.add(
           SphereStoredSession(
             id: id,
-            framePaths: List.unmodifiable(frames),
+            framePaths: videoManifest == null
+                ? List.unmodifiable(frames)
+                : const [],
             modifiedAt: modifiedAt,
             createdAt: createdAt,
             panoramaPath: await panorama.exists() ? panorama.path : null,
@@ -274,6 +280,9 @@ class SphereSessionStore {
                 ? enhancedPanorama.path
                 : null,
             capturePlanId: capturePlanId,
+            videoPath: videoManifest == null ? null : video.path,
+            videoFrameCount: videoManifest?['frameCount'] as int?,
+            videoCoverageComplete: videoManifest?['coverageComplete'] as bool?,
           ),
         );
       }
@@ -293,6 +302,24 @@ class SphereSessionStore {
       directories.add(legacy);
     }
     return directories;
+  }
+
+  Future<Map<String, Object?>?> _readVideoManifest(Directory directory) async {
+    try {
+      final manifest = File('${directory.path}/session.json');
+      final data = jsonDecode(await manifest.readAsString());
+      if (data is Map<String, Object?> &&
+          data['captureMode'] == 'video' &&
+          data['frameCount'] is int &&
+          data['coverageComplete'] is bool) {
+        return data;
+      }
+    } on FormatException {
+      return null;
+    } on FileSystemException {
+      return null;
+    }
+    return null;
   }
 
   Future<DateTime?> _readCreatedAt(Directory directory) async {

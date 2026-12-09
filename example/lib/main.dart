@@ -86,7 +86,6 @@ class Sphere360Demo extends StatelessWidget {
               ),
               BlocProvider(
                 create: (_) => CaptureLaunchCubit(
-                  cameraDiscovery: SphereCameraDiscoveryService(),
                   cameraPermission: const SphereCameraPermissionService(),
                 ),
               ),
@@ -127,7 +126,7 @@ class _DemoHomeScreenState extends State<DemoHomeScreen> {
     }
   }
 
-  Future<void> _startCapture() async {
+  Future<void> _startCapture({String? cameraId}) async {
     try {
       final permissionGranted = await _captureCubit.requestCameraPermission();
       if (!mounted) return;
@@ -135,78 +134,76 @@ class _DemoHomeScreenState extends State<DemoHomeScreen> {
         _showError('Permita o acesso à câmera para iniciar uma captura.');
         return;
       }
-      final options = await _captureCubit.discoverCameras();
-      if (!mounted) return;
-      if (options.isEmpty) {
-        _showNoCamera();
-        return;
+      final session = await Navigator.of(context)
+          .push<SphereVideoCaptureResult>(
+            MaterialPageRoute(
+              builder: (routeContext) => SphereCaptureScreen(
+                cameraId: cameraId,
+                onCompleted: (result) => Navigator.of(routeContext).pop(result),
+                onCancelled: () => Navigator.of(routeContext).pop(),
+              ),
+            ),
+          );
+      if (session != null) {
+        await _sessionsCubit.load(refreshing: true);
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                session.coverageComplete
+                    ? 'Cobertura de captura completa.'
+                    : 'Sessão de diagnóstico salva.',
+              ),
+            ),
+          );
+        }
       }
-
-      final selected = options.length == 1
-          ? options.single
-          : await _chooseCamera(options);
-      if (!mounted || selected == null) return;
-
-      final session = await Navigator.of(context).push<SphereCaptureSession>(
-        MaterialPageRoute(
-          builder: (routeContext) => SphereCaptureScreen(
-            cameraOption: selected,
-            onCompleted: (result) => Navigator.of(routeContext).pop(result),
-            onCancelled: () => Navigator.of(routeContext).pop(),
-          ),
-        ),
-      );
-      if (session != null) await _sessionsCubit.load(refreshing: true);
     } catch (error) {
       if (mounted) {
-        _showError('Não foi possível descobrir as câmeras: $error');
+        _showError('Não foi possível iniciar a captura: $error');
       }
     } finally {
       if (mounted) _captureCubit.finishLaunch();
     }
   }
 
-  Future<SphereCameraOption?> _chooseCamera(List<SphereCameraOption> options) {
-    return showModalBottomSheet<SphereCameraOption>(
-      context: context,
-      builder: (context) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const ListTile(
-              title: Text('Escolha a câmera'),
-              subtitle: Text('Selecione a lente para esta captura.'),
-            ),
-            for (final option in options)
-              ListTile(
-                leading: const Icon(Icons.camera_alt_outlined),
-                title: Text(option.label),
-                onTap: () => Navigator.pop(context, option),
+  Future<void> _cameraDiagnostics() async {
+    try {
+      final cameras = await const SphereVideoCaptureService().diagnoseCameras();
+      if (!mounted) return;
+      final id = await showModalBottomSheet<String>(
+        context: context,
+        builder: (context) => SafeArea(
+          child: ListView(
+            shrinkWrap: true,
+            children: [
+              const ListTile(
+                title: Text('Diagnóstico de câmeras'),
+                subtitle: Text('Escolha a câmera para tentar primeiro.'),
               ),
-            const SizedBox(height: 8),
-          ],
+              for (final camera in cameras)
+                ListTile(
+                  leading: const Icon(Icons.videocam_outlined),
+                  title: Text('Camera2 ${camera['cameraId']}'),
+                  subtitle: Text(
+                    '${(camera['videoSizes'] as List).length} tamanhos de vídeo anunciados',
+                  ),
+                  onTap: () =>
+                      Navigator.pop(context, camera['cameraId'] as String),
+                ),
+            ],
+          ),
         ),
-      ),
-    );
+      );
+      if (mounted && id != null) await _startCapture(cameraId: id);
+    } catch (error) {
+      if (mounted) _showError('Diagnóstico indisponível: $error');
+    }
   }
 
   void _showError(String message) {
     ScaffoldMessenger.of(context)
         .showSnackBar(SnackBar(content: Text(message)));
-  }
-
-  void _showNoCamera() {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: const Text(
-          'Nenhuma câmera traseira utilizável foi encontrada.',
-        ),
-        action: SnackBarAction(
-          label: 'Tentar novamente',
-          onPressed: _startCapture,
-        ),
-      ),
-    );
   }
 
   @override
@@ -223,6 +220,12 @@ class _DemoHomeScreenState extends State<DemoHomeScreen> {
         ],
       ),
       actions: [
+        if (Platform.isAndroid)
+          IconButton(
+            tooltip: 'Diagnóstico de câmeras',
+            onPressed: _cameraDiagnostics,
+            icon: const Icon(Icons.tune),
+          ),
         IconButton(
           tooltip: 'Atualizar capturas',
           onPressed: () => _sessionsCubit.load(refreshing: true),
@@ -398,9 +401,13 @@ class _DemoHomeScreenState extends State<DemoHomeScreen> {
                                 icon: session.panoramaPath == null
                                     ? Icons.hourglass_top_rounded
                                     : Icons.panorama_rounded,
-                                label: session.panoramaPath == null
-                                    ? 'Em preparação'
-                                    : 'Panorama pronto',
+                                label: session.panoramaPath != null
+                                    ? 'Panorama pronto'
+                                    : session.videoPath != null
+                                    ? (session.videoCoverageComplete == true
+                                          ? 'Voltas completas'
+                                          : 'Diagnóstico')
+                                    : 'Em preparação',
                               ),
                             ),
                             const Positioned(
@@ -434,7 +441,9 @@ class _DemoHomeScreenState extends State<DemoHomeScreen> {
                                   ),
                                   const SizedBox(height: 5),
                                   Text(
-                                    '${session.frameCount} fotos  ·  Captura 360°',
+                                    session.videoPath != null
+                                        ? '${session.videoFrameCount} frames  ·  Vídeo'
+                                        : '${session.frameCount} fotos  ·  Captura 360°',
                                     style: Theme.of(context).textTheme.bodySmall
                                         ?.copyWith(
                                           color: Theme.of(context)

@@ -20,13 +20,15 @@ class Sphere360Plugin :
 
     private lateinit var methodChannel: MethodChannel
 
+    private lateinit var videoCapture: VideoCaptureController
+    private lateinit var videoAnalysis: VideoFrameAnalysis
+    private lateinit var videoChannel: EventChannel
+
     private lateinit var orientationChannel: EventChannel
 
     private lateinit var rotationHandler: RotationStreamHandler
 
     private lateinit var cameraOpticsReader: CameraOpticsReader
-
-    private lateinit var camera2Controller: Camera2Controller
 
     private lateinit var panoramaGenerator: SpherePanoramaGenerator
 
@@ -41,10 +43,10 @@ class Sphere360Plugin :
         binding: FlutterPlugin.FlutterPluginBinding
     ) {
         appContext = binding.applicationContext
-        camera2Controller = Camera2Controller(
-            binding.applicationContext,
-            binding.textureRegistry
-        )
+        videoAnalysis = VideoFrameAnalysis()
+        videoCapture = VideoCaptureController(appContext, binding.textureRegistry)
+        videoChannel = EventChannel(binding.binaryMessenger, "sphere_360/video_events")
+        videoChannel.setStreamHandler(videoCapture)
 
         panoramaGenerator = SpherePanoramaGenerator()
 
@@ -82,6 +84,25 @@ class Sphere360Plugin :
         result: MethodChannel.Result
     ) {
         when (call.method) {
+
+            "analyzeVideoCapture" -> {
+                val path = call.argument<String>("sessionDirectory")
+                if (path == null) result.error("INVALID_SESSION_DIRECTORY", "Diretório ausente.", null)
+                else videoAnalysis.analyze(java.io.File(path), videoCapture::analysisProgress, result)
+            }
+            "cancelVideoAnalysis" -> {
+                videoAnalysis.cancel()
+                result.success(null)
+            }
+            "inspectVideoCameras" -> videoCapture.inspect(result)
+            "openVideoCamera" -> videoCapture.open(call.argument<String>("cameraId"), result)
+            "beginVideoCapture" -> {
+                val path = call.argument<String>("sessionDirectory")
+                if (path == null) result.error("INVALID_SESSION_DIRECTORY", "Diretório ausente.", null)
+                else videoCapture.begin(path, result)
+            }
+            "finishVideoCapture" -> videoCapture.finish(result)
+            "closeVideoCamera" -> videoCapture.close(result)
 
             "requestCameraPermission" -> requestCameraPermission(result)
 
@@ -128,29 +149,6 @@ class Sphere360Plugin :
                 }
             }
 
-            "startCamera2" -> {
-                val cameraId = call.argument<String>("cameraId")
-
-                if (cameraId.isNullOrBlank()) {
-                    result.error(
-                        "INVALID_CAMERA",
-                        "ID da câmera não informado.",
-                        null
-                    )
-                    return
-                }
-
-                camera2Controller.start(cameraId, result)
-            }
-
-            "captureCamera2" -> {
-                camera2Controller.capture(result)
-            }
-
-            "stopCamera2" -> {
-                camera2Controller.stop(result)
-            }
-
             "generatePanorama" -> {
                 val sessionDirectory = call.argument<String>("sessionDirectory")
                 val strategy = call.argument<String>("strategy")
@@ -163,7 +161,12 @@ class Sphere360Plugin :
                     )
                     return
                 }
-                panoramaGenerator.generate(sessionDirectory, strategy, poseRefinement, result)
+                val directory = java.io.File(sessionDirectory)
+                if (java.io.File(directory, "capture.mp4").isFile) {
+                    videoAnalysis.analyze(directory, videoCapture::analysisProgress, result, compose = true)
+                } else {
+                    panoramaGenerator.generate(sessionDirectory, strategy, poseRefinement, result)
+                }
             }
 
             "validateCaptureOverlap" -> {
@@ -234,6 +237,7 @@ class Sphere360Plugin :
     }
 
     override fun onDetachedFromActivity() {
+        videoCapture.close()
         activity = null
         cameraPermissionResult?.error(
             "ACTIVITY_DETACHED",
@@ -246,11 +250,12 @@ class Sphere360Plugin :
     override fun onDetachedFromEngine(
         binding: FlutterPlugin.FlutterPluginBinding
     ) {
+        videoChannel.setStreamHandler(null)
+        videoAnalysis.dispose()
+        videoCapture.dispose()
         orientationChannel.setStreamHandler(null)
 
         rotationHandler.dispose()
-
-        camera2Controller.dispose()
 
         panoramaGenerator.dispose()
 

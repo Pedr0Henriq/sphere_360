@@ -183,15 +183,12 @@ internal class SphereReferencePanoramaGenerator {
             })
     }
 
-    private fun project(frame: Frame, width: Int, height: Int): LowProjection {
+    internal fun project(frame: Frame, width: Int, height: Int): LowProjection {
         val bitmap = loadOrientedBitmap(frame.path)
         val pixels = IntArray(width * height)
         val valid = BooleanArray(width * height)
         val score = FloatArray(width * height) { -1f }
         val q = frame.quaternion.conjugate()
-        val tanH = kotlin.math.tan(frame.k.fx / frame.k.cx).let { if (it.isFinite()) it else 1.0 }
-        val tanV = kotlin.math.tan(frame.k.fy / frame.k.cy).let { if (it.isFinite()) it else 1.0 }
-        // K é preferido; os limites acima são equivalentes ao FOV efetivo.
         for (y in 0 until height) for (x in 0 until width) {
             val lon = 2.0 * PI * (x + .5) / width - PI
             val lat = PI / 2 - PI * (y + .5) / height
@@ -213,7 +210,7 @@ internal class SphereReferencePanoramaGenerator {
         return LowProjection(pixels, valid, score)
     }
 
-    private fun seamLabels(projected: List<LowProjection>, width: Int, height: Int): IntArray {
+    internal fun seamLabels(projected: List<LowProjection>, width: Int, height: Int): IntArray {
         val count = width * height
         val labels = IntArray(count) { -1 }
         for (p in 0 until count) {
@@ -372,7 +369,7 @@ internal class SphereReferencePanoramaGenerator {
         }
         return output
     }
-    private fun sample(bitmap: Bitmap, u: Double, v: Double): Int {
+    internal fun sample(bitmap: Bitmap, u: Double, v: Double): Int {
         val x = u.toInt(); val y = v.toInt(); val dx = u - x; val dy = v - y
         val a = bitmap.getPixel(x, y); val b = bitmap.getPixel(x + 1, y)
         val c = bitmap.getPixel(x, y + 1); val d = bitmap.getPixel(x + 1, y + 1)
@@ -478,7 +475,7 @@ internal class SphereReferencePanoramaGenerator {
     }
     private fun resolveFramePath(dir:File,raw:String):File { val direct=File(raw); if(direct.isFile)return direct; val byName=File(dir,direct.name); if(byName.isFile)return byName; return File(dir,raw) }
     private fun loadOrientedBitmap(file:File):Bitmap { val source=BitmapFactory.decodeFile(file.path)?:error("Não foi possível decodificar ${file.path}"); val exif=ExifInterface(file.path); val m=Matrix(); when(exif.getAttributeInt(ExifInterface.TAG_ORIENTATION,ExifInterface.ORIENTATION_NORMAL)){ExifInterface.ORIENTATION_ROTATE_90->m.postRotate(90f);ExifInterface.ORIENTATION_ROTATE_180->m.postRotate(180f);ExifInterface.ORIENTATION_ROTATE_270->m.postRotate(270f);ExifInterface.ORIENTATION_FLIP_HORIZONTAL->m.setScale(-1f,1f);ExifInterface.ORIENTATION_FLIP_VERTICAL->m.setScale(1f,-1f)}; if(m.isIdentity)return source; val out=Bitmap.createBitmap(source,0,0,source.width,source.height,m,true);if(out!==source)source.recycle();return out }
-    private fun writeGpano(file:File,width:Int,height:Int){val xmp="<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><rdf:Description rdf:about=\"\" xmlns:GPano=\"http://ns.google.com/photos/1.0/panorama/\" GPano:UsePanoramaViewer=\"True\" GPano:ProjectionType=\"equirectangular\" GPano:FullPanoWidthPixels=\"$width\" GPano:FullPanoHeightPixels=\"$height\" GPano:CroppedAreaImageWidthPixels=\"$width\" GPano:CroppedAreaImageHeightPixels=\"$height\" GPano:CroppedAreaLeftPixels=\"0\" GPano:CroppedAreaTopPixels=\"0\" /></rdf:RDF></x:xmpmeta>".toByteArray();val payload="http://ns.adobe.com/xap/1.0/\u0000".toByteArray()+xmp;val bytes=file.readBytes();file.outputStream().use{it.write(byteArrayOf(0xff.toByte(),0xd8.toByte(),0xff.toByte(),0xe1.toByte()));it.write(byteArrayOf(((payload.size+2) shr 8).toByte(),(payload.size+2).toByte()));it.write(payload);it.write(bytes,2,bytes.size-2)} }
+    internal fun writeGpano(file:File,width:Int,height:Int){val xmp="<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><rdf:Description rdf:about=\"\" xmlns:GPano=\"http://ns.google.com/photos/1.0/panorama/\" GPano:UsePanoramaViewer=\"True\" GPano:ProjectionType=\"equirectangular\" GPano:FullPanoWidthPixels=\"$width\" GPano:FullPanoHeightPixels=\"$height\" GPano:CroppedAreaImageWidthPixels=\"$width\" GPano:CroppedAreaImageHeightPixels=\"$height\" GPano:CroppedAreaLeftPixels=\"0\" GPano:CroppedAreaTopPixels=\"0\" /></rdf:RDF></x:xmpmeta>".toByteArray();val payload="http://ns.adobe.com/xap/1.0/\u0000".toByteArray()+xmp;val bytes=file.readBytes();file.outputStream().use{it.write(byteArrayOf(0xff.toByte(),0xd8.toByte(),0xff.toByte(),0xe1.toByte()));it.write(byteArrayOf(((payload.size+2) shr 8).toByte(),(payload.size+2).toByte()));it.write(payload);it.write(bytes,2,bytes.size-2)} }
 
     data class Quaternion(val w:Double,val x:Double,val y:Double,val z:Double){fun normalized():Quaternion{val n=sqrt(w*w+x*x+y*y+z*z);return Quaternion(w/n,x/n,y/n,z/n)};fun conjugate()=Quaternion(w,-x,-y,-z);fun rotate(xv:Double,yv:Double,zv:Double):V{val tx=2*(y*zv-z*yv);val ty=2*(z*xv-x*zv);val tz=2*(x*yv-y*xv);return V(xv+w*tx+y*tz-z*ty,yv+w*ty+z*tx-x*tz,zv+w*tz+x*ty-y*tx)}}
     data class V(val x:Double,val y:Double,val z:Double)

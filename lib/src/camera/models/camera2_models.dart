@@ -7,8 +7,6 @@ class Camera2Initialization {
     required this.sensorOrientation,
     required this.handlesCropAndRotation,
     this.sensorTimestampSource,
-    this.jpegWidth,
-    this.jpegHeight,
   });
 
   final int textureId;
@@ -18,8 +16,6 @@ class Camera2Initialization {
   final int sensorOrientation;
   final bool handlesCropAndRotation;
   final int? sensorTimestampSource;
-  final int? jpegWidth;
-  final int? jpegHeight;
 
   factory Camera2Initialization.fromMap(Map<String, dynamic> map) {
     return Camera2Initialization(
@@ -30,38 +26,6 @@ class Camera2Initialization {
       sensorOrientation: (map['sensorOrientation'] as num).toInt(),
       handlesCropAndRotation: map['handlesCropAndRotation'] as bool? ?? false,
       sensorTimestampSource: (map['sensorTimestampSource'] as num?)?.toInt(),
-      jpegWidth: (map['jpegWidth'] as num?)?.toInt(),
-      jpegHeight: (map['jpegHeight'] as num?)?.toInt(),
-    );
-  }
-}
-
-class Camera2Capture {
-  const Camera2Capture({
-    required this.cameraId,
-    required this.path,
-    required this.width,
-    required this.height,
-    this.sensorTimestamp,
-    this.effectiveDistortionCorrectionMode,
-  });
-
-  final String cameraId;
-  final String path;
-  final int width;
-  final int height;
-  final int? sensorTimestamp;
-  final int? effectiveDistortionCorrectionMode;
-
-  factory Camera2Capture.fromMap(Map<String, dynamic> map) {
-    return Camera2Capture(
-      cameraId: map['cameraId'] as String,
-      path: map['path'] as String,
-      width: (map['width'] as num).toInt(),
-      height: (map['height'] as num).toInt(),
-      sensorTimestamp: (map['sensorTimestamp'] as num?)?.toInt(),
-      effectiveDistortionCorrectionMode:
-          (map['effectiveDistortionCorrectionMode'] as num?)?.toInt(),
     );
   }
 }

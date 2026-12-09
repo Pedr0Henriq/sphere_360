@@ -29,7 +29,6 @@ export 'src/camera/services/sphere_camera_discovery.dart';
 export 'src/camera/presentation/widgets/camera2_preview.dart';
 export 'src/capture/presentation/widgets/sphere_panorama_viewer.dart';
 export 'src/capture/presentation/widgets/sphere_incremental_preview.dart';
-export 'src/camera/services/camera2_service.dart';
 export 'src/camera/services/sphere_camera_permission_service.dart';
 export 'src/capture/coverage/sphere_coverage_estimator.dart';
 export 'src/capture/coverage/sphere_capture_coverage_report.dart';
@@ -39,3 +38,7 @@ export 'src/capture/optimization/sphere_capture_plan_adapter.dart';
 export 'src/capture/planning/camera_geometry.dart';
 export 'src/capture/planning/spherical_capture_planner.dart';
 export 'src/capture/planning/spherical_capture_validation.dart';
+
+export 'src/capture/video/sphere_video_capture_screen.dart';
+export 'src/capture/video/sphere_video_capture_service.dart'
+    show SphereVideoCaptureResult, SphereVideoCaptureService;

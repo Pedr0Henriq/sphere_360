@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -23,6 +24,44 @@ class SessionGalleryScreen extends StatefulWidget {
 
 class _SessionGalleryScreenState extends State<SessionGalleryScreen> {
   SessionGalleryCubit get _galleryCubit => context.read<SessionGalleryCubit>();
+
+  final _video = const SphereVideoCaptureService();
+  bool _analyzing = false;
+  double? _analysisProgress;
+  String? _analysisSummary;
+
+  Future<void> _analyzeVideo(String path) async {
+    setState(() {
+      _analyzing = true;
+      _analysisProgress = null;
+      _analysisSummary = null;
+    });
+    final progress = _video.analysisProgress.listen((fraction) {
+      if (mounted) setState(() => _analysisProgress = fraction);
+    });
+    try {
+      final report = await _video.analyze(File(path).parent);
+      if (mounted) {
+        setState(
+          () => _analysisSummary =
+              '${report['analyzedFrames']} frames analisados · '
+              '${report['trackingKeyframes']} para rastreamento · '
+              '${report['compositionCandidates']} candidatos à composição',
+        );
+      }
+    } catch (error) {
+      if (mounted) setState(() => _analysisSummary = error.toString());
+    } finally {
+      await progress.cancel();
+      if (mounted) setState(() => _analyzing = false);
+    }
+  }
+
+  @override
+  void dispose() {
+    if (_analyzing) unawaited(_video.cancelAnalysis());
+    super.dispose();
+  }
 
   Future<void> _enhancePanorama() async {
     final session = _galleryCubit.state.selectedSession ?? widget.session;
@@ -77,6 +116,18 @@ class _SessionGalleryScreenState extends State<SessionGalleryScreen> {
     );
   }
 
+  Future<void> _generateVideoPanorama() async {
+    setState(() => _analysisProgress = null);
+    final progress = _video.analysisProgress.listen((fraction) {
+      if (mounted) setState(() => _analysisProgress = fraction);
+    });
+    try {
+      await _generatePanorama();
+    } finally {
+      await progress.cancel();
+    }
+  }
+
   Future<void> _discardEnhancement() async {
     final session = _galleryCubit.state.selectedSession ?? widget.session;
     if (session.enhancedPanoramaPath == null ||
@@ -113,9 +164,7 @@ class _SessionGalleryScreenState extends State<SessionGalleryScreen> {
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Apagar captura?'),
-        content: const Text(
-          'As fotografias e o panorama desta sessão serão removidos.',
-        ),
+        content: const Text('Os arquivos desta sessão serão removidos.'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
@@ -142,7 +191,7 @@ class _SessionGalleryScreenState extends State<SessionGalleryScreen> {
       bloc: _galleryCubit,
       builder: (context, state) {
         final session = state.selectedSession ?? widget.session;
-        final isBusy = state.operation != GalleryOperation.none;
+        final isBusy = state.operation != GalleryOperation.none || _analyzing;
         final panorama = session.panoramaPath;
         final displayedPanorama = state.showEnhanced
             ? session.enhancedPanoramaPath ?? panorama
@@ -157,7 +206,9 @@ class _SessionGalleryScreenState extends State<SessionGalleryScreen> {
                   style: TextStyle(fontWeight: FontWeight.w700),
                 ),
                 Text(
-                  '${session.frameCount} fotos',
+                  session.videoPath != null
+                      ? '${session.videoFrameCount} frames de vídeo'
+                      : '${session.frameCount} fotos',
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
               ],
@@ -283,7 +334,54 @@ class _SessionGalleryScreenState extends State<SessionGalleryScreen> {
                       ),
                     ),
                   ),
-                if (session.framePaths.isNotEmpty)
+                if (session.videoPath case final String path)
+                  Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Text(
+                          session.videoCoverageComplete == true
+                              ? 'Voltas completas'
+                              : 'Gravação de diagnóstico',
+                        ),
+                        const SizedBox(height: 8),
+                        if (_analyzing ||
+                            state.operation == GalleryOperation.generating)
+                          LinearProgressIndicator(value: _analysisProgress),
+                        if (_analysisSummary case final String summary)
+                          Text(summary),
+                        if (_analyzing)
+                          TextButton(
+                            onPressed: _video.cancelAnalysis,
+                            child: const Text('Cancelar análise'),
+                          )
+                        else
+                          FilledButton.tonal(
+                            onPressed: isBusy
+                                ? null
+                                : () => _analyzeVideo(path),
+                            child: const Text('Analisar vídeo'),
+                          ),
+                        if (session.videoCoverageComplete == true &&
+                            state.operation != GalleryOperation.generating)
+                          FilledButton(
+                            onPressed: isBusy ? null : _generateVideoPanorama,
+                            child: Text(
+                              panorama == null
+                                  ? 'Gerar panorama'
+                                  : 'Refazer panorama',
+                            ),
+                          ),
+                        if (state.operation == GalleryOperation.generating)
+                          TextButton(
+                            onPressed: _video.cancelAnalysis,
+                            child: const Text('Cancelar processamento'),
+                          ),
+                      ],
+                    ),
+                  ),
+                if (session.videoPath == null && session.framePaths.isNotEmpty)
                   Padding(
                     padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
                     child: Card(
@@ -341,7 +439,7 @@ class _SessionGalleryScreenState extends State<SessionGalleryScreen> {
                       ),
                     ),
                   ),
-                if (panorama != null)
+                if (panorama != null && session.videoPath == null)
                   Padding(
                     padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
                     child: Card(
