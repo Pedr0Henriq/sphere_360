@@ -1280,9 +1280,22 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
     SphereSessionStore store,
     String sessionId,
   ) async {
+    StreamSubscription<Map<String, dynamic>>? progressSubscription;
     try {
       final directory = await store.sessionDirectoryPath(sessionId);
-      final result = await SpherePanoramaService().generate(
+      final panoramaService = SpherePanoramaService();
+      if (Platform.isIOS) {
+        progressSubscription = panoramaService.progressEvents.listen((event) {
+          if (!mounted) return;
+          final stage = event['stage'] as String? ?? 'Processando';
+          final fraction = (event['progress'] as num?)?.toDouble();
+          final percent = fraction == null
+              ? ''
+              : ' ${(fraction * 100).round()}%';
+          setState(() => _finishingMessage = '$stage$percent');
+        });
+      }
+      final result = await panoramaService.generate(
         sessionDirectory: directory,
         strategy: 'KOTLIN_REFERENCE_PDI',
         poseRefinement: 'VISUAL_REFINEMENT',
@@ -1300,6 +1313,8 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
       // retorno à galeria nem apagar os JPEGs originais.
       debugPrint('[Sphere360][Panorama] Geração indisponível: $error');
       debugPrintStack(stackTrace: stackTrace);
+    } finally {
+      await progressSubscription?.cancel();
     }
   }
 
