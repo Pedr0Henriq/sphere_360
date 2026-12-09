@@ -155,12 +155,23 @@ internal class VideoFrameAnalysis {
                 val orientation = time?.let { orientationAt(orientations, it) }
                 val speed = time?.let { speedAt(gyroscope, it) }
                 val exposureTime = exposure[frame?.exposureStart]
-                val metrics = imageProvider().use { image -> metrics(image, luma) }
+                val metrics = imageProvider().use { image ->
+                    // Intrinsics describe the encoded image; reject an unexpected decoder crop
+                    // rather than silently applying a mismatched principal point.
+                    check(image.cropRect.left == 0 && image.cropRect.top == 0 &&
+                        image.cropRect.width() == width && image.cropRect.height() == height) {
+                        "Crop do decoder diverge da calibração do vídeo."
+                    }
+                    val measured = metrics(image, luma)
+                    if (orientation != null) graph?.add(timestamp, orientation, sampleLuma(image, 640, 360)) {
+                        sampleLuma(image, 1280, 720)
+                    }
+                    measured
+                }
                 val blur = if (speed != null && exposureTime != null) speed * exposureTime / 1e9 else null
                 val skew = readout[frame?.exposureStart]
                 if (speed != null && skew != null) readoutRotation += speed * skew / 1e9
                 select.add(VideoFrameCandidate(timestamp, orientation, metrics.sharpness, metrics.clipping, metrics.features, blur))
-                if (orientation != null) graph?.add(timestamp, orientation, luma)
                 analyzed++
                 if (orientation != null) synchronized++
                 if (timestamp - reportProgress >= 500_000) {
@@ -218,11 +229,22 @@ internal class VideoFrameAnalysis {
                 "Os timestamps do MP4 não puderam ser associados às exposições. " +
                     "Consulte keyframe_selection_report.json."
             }
-            check(poseReport["status"] == "refined" && (poseReport["loopEdges"] as? Int ?: 0) > 0) {
-                "O grafo visual ainda não confirmou o fechamento de ciclo. Consulte pose_graph_report.json."
+            check(radius != null && intrinsics?.length() == 4 && width > 0 && height > 0 &&
+                sensorOrientation in listOf(0, 90, 180, 270) &&
+                (0..3).all { intrinsics.getDouble(it).isFinite() } &&
+                intrinsics.getDouble(0) > 0 && intrinsics.getDouble(1) > 0) {
+                "Calibração indispensável ausente ou inválida."
             }
+            check((selection.sampledCoveragePercent ?: 0.0) >= 99.9) {
+                "Cobertura geométrica insuficiente nos frames selecionados."
+            }
+            val visuallyValidated = poseReport["status"] == "refined" && poseReport["globallyValidated"] == true
             val poses = poseReport["poses"] as? List<*> ?: emptyList<Any>()
             val byTime = poses.filterIsInstance<Map<*, *>>().associateBy { it["ptsUs"] as Long }
+            val originals = compositionFrames.associate { it.ptsUs to checkNotNull(it.orientation) }
+            check(originals.values.all { q -> listOf(q.w, q.x, q.y, q.z).all { it.isFinite() } }) {
+                "Orientações originais inválidas nos frames selecionados."
+            }
             check(compositionFrames.size >= 2) { "Poucos frames sincronizados para compor." }
             val extractionStart = SystemClock.elapsedRealtime()
             val staging = java.nio.file.Files.createTempDirectory(directory.toPath(), ".video-frames-").toFile()
@@ -233,9 +255,12 @@ internal class VideoFrameAnalysis {
                 val sensorToDevice = Quaternion(kotlin.math.cos(angle), 0.0, 0.0, kotlin.math.sin(angle))
                 decode(videoFile) { timestamp, imageProvider ->
                     if (timestamp !in required) return@decode
-                    val q = byTime[timestamp]?.get("quaternion") as? List<*> ?: return@decode
-                    val pose = Quaternion(q[0] as Double, q[1] as Double, q[2] as Double, q[3] as Double)
-                        .multiply(sensorToDevice)
+                    val original = originals.getValue(timestamp)
+                    val orientation = if (visuallyValidated) {
+                        val q = checkNotNull(byTime[timestamp]?.get("quaternion") as? List<*>)
+                        Quaternion(q[0] as Double, q[1] as Double, q[2] as Double, q[3] as Double)
+                    } else original
+                    val pose = orientation.multiply(sensorToDevice)
                     val target = File(staging, "$timestamp.jpg")
                     val (w, h) = imageProvider().use { image -> extractJpeg(image, target) }
                     val scaleX = w.toDouble() / width
@@ -251,6 +276,7 @@ internal class VideoFrameAnalysis {
                 check(rows.size == required.size) { "O segundo passe não recuperou todos os PTS selecionados." }
                 val extractionMs = SystemClock.elapsedRealtime() - extractionStart
                 val panorama = VideoPanoramaComposer().compose(directory, rows,
+                    visuallyValidated = visuallyValidated, visualStatus = poseReport["status"].toString(),
                     checkCancelled = { check(!cancelled.get()) { "Composição cancelada." } },
                     progress = { progress(.67 + .33 * it) })
                 publish(directory, "keyframe_selection_report.json", report + mapOf(
@@ -349,7 +375,7 @@ internal class VideoFrameAnalysis {
     private fun extractJpeg(image: Image, file: File): Pair<Int, Int> {
         check(image.format == ImageFormat.YUV_420_888) { "Formato de saída YUV inesperado." }
         val clip = image.cropRect
-        val width = minOf(1280, clip.width()) and -2
+        val width = clip.width() and -2
         val height = ((width.toLong() * clip.height() / clip.width()).toInt()) and -2
         check(width >= 2 && height >= 2)
         val nv21 = ByteArray(width * height * 3 / 2)
@@ -377,6 +403,18 @@ internal class VideoFrameAnalysis {
                 .compressToJpeg(Rect(0, 0, width, height), 94, it)) { "Falha ao extrair o frame selecionado." }
         }
         return width to height
+    }
+
+    private fun sampleLuma(image: Image, width: Int, height: Int): ByteArray {
+        val crop = image.cropRect
+        val plane = image.planes[0]
+        val buffer = plane.buffer
+        val origin = buffer.position()
+        return ByteArray(width * height) { i ->
+            val y = crop.top + (i / width) * crop.height() / height
+            val x = crop.left + (i % width) * crop.width() / width
+            buffer.get(origin + y * plane.rowStride + x * plane.pixelStride)
+        }
     }
 
     private fun metrics(image: Image, luma: IntArray): Metrics {

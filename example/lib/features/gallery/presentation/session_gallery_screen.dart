@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -111,9 +112,20 @@ class _SessionGalleryScreenState extends State<SessionGalleryScreen> {
     if (_galleryCubit.state.operation != GalleryOperation.none) return;
     await _galleryCubit.generate(session.id);
     if (!mounted || _galleryCubit.state.message != null) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Panorama gerado com sucesso.')),
-    );
+    final label = session.videoPath == null
+        ? 'Panorama gerado com sucesso.'
+        : await _videoPanoramaLabel(session.videoPath!);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(label)));
+  }
+
+  Future<String> _videoPanoramaLabel(String videoPath) async {
+    final report = File('${File(videoPath).parent.path}/panorama_report.json');
+    if (!await report.exists()) return '';
+    final data = jsonDecode(await report.readAsString()) as Map<String, dynamic>;
+    return data['geometricallyValidated'] == true
+        ? 'Panorama com refinamento visual aceito'
+        : 'Panorama de diagnóstico — geometricamente não validado';
   }
 
   Future<void> _generateVideoPanorama() async {
@@ -345,6 +357,13 @@ class _SessionGalleryScreenState extends State<SessionGalleryScreen> {
                               ? 'Voltas completas'
                               : 'Gravação de diagnóstico',
                         ),
+                        if (panorama != null)
+                          FutureBuilder<String>(
+                            future: _videoPanoramaLabel(path),
+                            builder: (context, snapshot) => Text(
+                              snapshot.data ?? 'Validação geométrica não confirmada',
+                            ),
+                          ),
                         const SizedBox(height: 8),
                         if (_analyzing ||
                             state.operation == GalleryOperation.generating)

@@ -18,6 +18,8 @@ internal class VideoPanoramaComposer {
     fun compose(
         directory: File,
         frames: List<SphereReferencePanoramaGenerator.Frame>,
+        visuallyValidated: Boolean,
+        visualStatus: String,
         checkCancelled: () -> Unit,
         progress: (Double) -> Unit,
     ): Map<String, Any> {
@@ -154,8 +156,15 @@ internal class VideoPanoramaComposer {
         val final = File(directory, "panorama.jpg")
         val staged = writeBitmap(directory, "panorama.pending.jpg", pixels, width, height, Bitmap.CompressFormat.JPEG)
         reference.writeGpano(staged, width, height)
-        val warnings = if (coveragePercent < 99.99) listOf("Composição com regiões descobertas.") else emptyList()
+        val warnings = buildList {
+            if (!visuallyValidated) add("Panorama de diagnóstico geometricamente não validado; orientações originais dos sensores.")
+            if (coveragePercent < 99.99) add("Composição com regiões descobertas.")
+        }
         val report = mapOf(
+            "resultType" to if (visuallyValidated) "visually_refined" else "sensor_diagnostic",
+            "geometricallyValidated" to visuallyValidated, "visualRefinementStatus" to visualStatus,
+            "orientationSource" to if (visuallyValidated) "visual_refinement" else "original_sensors",
+            "sourceResolutionPolicy" to "original_decoded_crop",
             "width" to width, "height" to height, "sphericalCoveragePercent" to coveragePercent,
             "framesProvided" to frames.size, "framesUsedForComposition" to contributed.cardinality(),
             "seamOptimization" to "wrapped_icm_384x192", "blend" to "two_valid_sources_with_rgb_gate",
@@ -172,7 +181,8 @@ internal class VideoPanoramaComposer {
         checkCancelled()
         check(tempReport.renameTo(reportFile) && staged.renameTo(final)) { "Não foi possível salvar o panorama." }
         progress(1.0)
-        return mapOf("path" to final.path, "width" to width, "height" to height,
+        return mapOf("resultType" to if (visuallyValidated) "visually_refined" else "sensor_diagnostic",
+            "geometricallyValidated" to visuallyValidated, "path" to final.path, "width" to width, "height" to height,
             "coveragePercent" to coveragePercent, "reportPath" to reportFile.path, "warnings" to warnings,
             "framesUsedForComposition" to (report.getValue("framesUsedForComposition") as Int))
     }

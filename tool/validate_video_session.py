@@ -82,7 +82,13 @@ def summarize(directory, require_panorama):
         with (directory / "panorama.jpg").open("rb") as stream:
             check(b'GPano:ProjectionType="equirectangular"' in stream.read(65536), "Metadados GPano ausentes.")
         check(panorama.get("width") == 2048 and panorama.get("height") == 1024, "Dimensões inesperadas.")
-        check(pose.get("status") == "refined" and pose.get("loopEdges", 0) > 0, "Grafo sem fechamento registrado.")
+        if panorama.get("resultType") == "sensor_diagnostic":
+            check(panorama.get("geometricallyValidated") is False and
+                  panorama.get("orientationSource") == "original_sensors" and panorama.get("warnings"),
+                  "Panorama de diagnóstico sem identificação explícita.")
+        else:
+            check(pose.get("status") == "refined" and pose.get("loopEdges", 0) > 0 and
+                  pose.get("globallyValidated") is True, "Refinamento global não validado.")
     return {
         "session": session.get("id"),
         "cameraId": camera["selected"]["cameraId"],
