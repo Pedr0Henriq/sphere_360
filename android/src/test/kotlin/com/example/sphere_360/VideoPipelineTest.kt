@@ -11,6 +11,70 @@ internal class VideoPipelineTest {
     private val identity = SpherePoseRefiner.Quaternion(1.0, 0.0, 0.0, 0.0)
 
     @Test
+    fun videoRotationEstimatorHandlesGeneralAxisLargeRotationAndOutliers() {
+        val half = Math.toRadians(145.0/2)
+        val axis = SpherePoseRefiner.Vec(1.0,2.0,3.0).normalized()
+        val expected = SpherePoseRefiner.Quaternion(cos(half),axis.x*sin(half),axis.y*sin(half),axis.z*sin(half))
+        val rays = (-3..3).flatMap { x -> (-2..2).map { y ->
+            SpherePoseRefiner.Vec(x*.2,y*.2,-1.0).normalized()
+        } }
+        val targets = rays.mapIndexed { i, ray -> if (i%5==0) ray else expected.rotate(ray) }
+        val estimate = checkNotNull(VideoRotationEstimator.estimate(rays,targets,313))
+        assertTrue(SpherePoseRefiner().angleForTest(expected,estimate.rotation)<.001)
+        assertEquals(28,estimate.inliers.size)
+        estimate.inliers.forEach { i ->
+            val dot=estimate.rotation.rotate(rays[i]).dot(targets[i]).coerceIn(-1.0,1.0)
+            assertTrue(Math.toDegrees(kotlin.math.acos(dot))<=2.0)
+        }
+    }
+
+    @Test
+    fun videoRotationFitConvergesForNarrowClustersAndRechecksRefittedInliers() {
+        val half = Math.toRadians(24.0/2)
+        val expected = SpherePoseRefiner.Quaternion(cos(half), 0.0, sin(half), 0.0)
+        val rays = (-4..4).flatMap { x -> (-2..2).map { y ->
+            SpherePoseRefiner.Vec(.2 + x*.004, .1+y*.004, -1.0).normalized()
+        } }
+        val targets = rays.map(expected::rotate)
+        val fit = VideoRotationEstimator.fit(rays, targets)
+        val refiner = SpherePoseRefiner()
+        assertTrue(refiner.angleForTest(expected, fit) < .0001)
+        val estimate = checkNotNull(VideoRotationEstimator.estimate(rays, targets, 123))
+        assertEquals(rays.size, estimate.inliers.size)
+        assertTrue(refiner.angleForTest(expected, estimate.rotation) < .0001)
+        estimate.inliers.forEach {
+            val dot = estimate.rotation.rotate(rays[it]).dot(targets[it]).coerceIn(-1.0, 1.0)
+            assertTrue(Math.toDegrees(kotlin.math.acos(dot)) <= 2.0)
+        }
+    }
+
+    @Test
+    fun gyroConfidenceDistinguishesFusionJumpFromFastMotionAndMissingSamples() {
+        fun yaw(degrees: Double): SpherePoseRefiner.Quaternion {
+            val half = Math.toRadians(degrees/2)
+            return SpherePoseRefiner.Quaternion(cos(half), 0.0, 0.0, sin(half))
+        }
+        val slow = (0..10).map { VideoSensorConfidence.Speed(it*10_000_000L, 30.0) }
+        val fast = (0..10).map { VideoSensorConfidence.Speed(it*10_000_000L, 147.5) }
+        val jump = VideoSensorConfidence.assess(identity, yaw(12.27), 0L, 100_000_000L, slow)
+        assertEquals(true, jump["orientationDiscontinuitySuspected"])
+        assertEquals(3.0, jump["gyroArcLengthDegrees"] as Double, 1e-10)
+        assertEquals(false, VideoSensorConfidence.assess(identity, yaw(14.75), 0L, 100_000_000L, fast)["orientationDiscontinuitySuspected"])
+        val missing = VideoSensorConfidence.assess(identity, yaw(12.27), 0L, 100_000_000L, listOf(slow.first(), slow.last()))
+        assertEquals(false, missing["gyroIntervalReliable"])
+        assertNull(missing["gyroArcLengthDegrees"])
+        assertEquals(false, missing["orientationDiscontinuitySuspected"])
+    }
+
+    @Test
+    fun gyroIntegrationClipsToExposureEndpointsWithoutExtrapolation() {
+        val speeds = listOf(VideoSensorConfidence.Speed(0, 0.0), VideoSensorConfidence.Speed(20_000_000, 100.0))
+        val evidence = VideoSensorConfidence.assess(identity, identity, 5_000_000, 15_000_000, speeds)
+        assertEquals(.5, evidence["gyroArcLengthDegrees"] as Double, 1e-10)
+        assertEquals(false, VideoSensorConfidence.assess(identity, identity, -1, 15_000_000, speeds)["gyroIntervalReliable"])
+    }
+
+    @Test
     fun sensorPriorPreventsSmallTemporalBiasFromPropagatingAcrossAnEntireSweep() {
         val poses = List(120) { identity }
         val half = Math.toRadians(.5 / 2)

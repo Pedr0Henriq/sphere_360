@@ -26,12 +26,33 @@ void main() {
       }
     });
     addTearDown(progress.cancel);
+    final rawNames = ['session.json', 'sensors.ndjson', 'video_pts.ndjson', 'camera_frames.ndjson'];
+    final rawBefore = {for (final name in rawNames) name: await File('$directory/$name').readAsBytes()};
+    final videoBefore = await File('$directory/capture.mp4').stat();
     final result = await channel.invokeMapMethod<String, dynamic>(
       'generatePanorama', {'sessionDirectory': directory},
     );
     expect(result, isNotNull);
     final report = jsonDecode(await File('$directory/panorama_report.json').readAsString()) as Map;
     final graph = jsonDecode(await File('$directory/pose_graph_report.json').readAsString()) as Map;
+    for (final name in rawNames) {
+      expect(await File('$directory/$name').readAsBytes(), orderedEquals(rawBefore[name]!), reason: '$name must remain unchanged');
+    }
+    final videoAfter = await File('$directory/capture.mp4').stat();
+    expect(videoAfter.size, videoBefore.size);
+    expect(videoAfter.modified, videoBefore.modified);
+    final attempts = graph['pairAttemptDiagnostics'] as List? ?? [];
+    for (final attempt in attempts.where((entry) => entry['result'] == 'accepted' && (entry['kind'] as String).endsWith('_recovery'))) {
+      expect(attempt['matches'], greaterThanOrEqualTo(16));
+      expect(attempt['inliers'], greaterThanOrEqualTo(12));
+      expect(attempt['inertialDivergenceDegrees'], lessThanOrEqualTo(8));
+      expect(attempt['occupiedCells'], greaterThanOrEqualTo(4));
+      expect(attempt['targetOccupiedCells'], greaterThanOrEqualTo(4));
+      expect(attempt['refitInlierResidualMaxDegrees'], lessThanOrEqualTo(2.000001));
+    }
+    for (final discontinuity in graph['sensorDiscontinuities'] as List? ?? []) {
+      expect(discontinuity['rawDataModified'], isFalse);
+    }
     expect(report['framesUsedForComposition'], greaterThan(1));
     expect(await File(result!['path'] as String).exists(), isTrue);
     if (report['resultType'] == 'sensor_diagnostic') {

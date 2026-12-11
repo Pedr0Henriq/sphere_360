@@ -18,6 +18,15 @@ internal class VideoVisualGeometry(private val k: Intrinsics, sensorOrientation:
             sin(angle) * x + cos(angle) * y, -1.0).normalized()
     }
 
+    fun project(ray: Vec): Pair<Double, Double>? {
+        if (ray.z >= -1e-6) return null
+        val x = cos(angle)*ray.x + sin(angle)*ray.y
+        val y = -sin(angle)*ray.x + cos(angle)*ray.y
+        val u = k.cx + k.fx*x/-ray.z
+        val v = k.cy - k.fy*y/-ray.z
+        return if (u in 0.0..320.0 && v in 0.0..180.0) u to v else null
+    }
+
     /** Symmetric solid-angle overlap estimate of the rotated rectangular fields. */
     fun overlap(a: Quaternion, b: Quaternion): Double {
         fun fraction(from: Quaternion, to: Quaternion): Double {

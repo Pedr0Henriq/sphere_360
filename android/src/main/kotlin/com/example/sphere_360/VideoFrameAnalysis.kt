@@ -104,6 +104,9 @@ internal class VideoFrameAnalysis {
         }
         orientations.sortBy { it.time }
         gyroscope.sortBy { it.time }
+        val gyroSpeeds = gyroscope.map { VideoSensorConfidence.Speed(it.time, it.speed) }
+        var previousGraphTime: Long? = null
+        var previousGraphPose: Quaternion? = null
         val exposure = HashMap<Long, Long>()
         val readout = HashMap<Long, Long>()
         File(directory, "camera_frames.ndjson").forEachLine {
@@ -129,13 +132,27 @@ internal class VideoFrameAnalysis {
         val height = profile?.optInt("height") ?: 0
         val sensorOrientation = profile?.optInt("sensorOrientation", -1) ?: -1
         val ringPitches = manifest.optJSONArray("targetPitches")
+        // Existing report selects audit rows only; it never supplies new constraints.
+        val auditPairs = runCatching {
+            val previous = JSONObject(File(directory, "pose_graph_report.json").readText())
+            val accepted = previous.optJSONArray("edgeDiagnostics")
+            val temporal = HashSet<Pair<Int, Int>>()
+            val cross = HashSet<Pair<Int, Int>>()
+            for (i in 0 until (accepted?.length() ?: 0)) {
+                val e = accepted!!.getJSONObject(i)
+                val pair = e.getInt("from") to e.getInt("to")
+                if (e.getString("kind").startsWith("temporal")) temporal += pair
+                if (e.getString("kind") == "cross_ring_orb") cross += pair
+            }
+            ((0 until (previous.optInt("nodes")-1).coerceAtLeast(0)).map { it to it+1 }.filter { it !in temporal }.take(128) + cross).toSet()
+        }.getOrDefault(emptySet())
         val graph = if (comparable && radius != null && intrinsics?.length() == 4 &&
             width > 0 && height > 0 && sensorOrientation in listOf(0, 90, 180, 270) &&
             OpenCVLoader.initLocal()) {
             VideoPoseGraph(SpherePoseRefiner.Intrinsics(
                 intrinsics.getDouble(0) * 320 / width, intrinsics.getDouble(1) * 180 / height,
                 intrinsics.getDouble(2) * 320 / width, intrinsics.getDouble(3) * 180 / height,
-            ), sensorOrientation, List(ringPitches?.length() ?: 0) { ringPitches!!.getDouble(it) })
+            ), sensorOrientation, List(ringPitches?.length() ?: 0) { ringPitches!!.getDouble(it) }, auditPairs)
         } else null
         val decodeStart = SystemClock.elapsedRealtime()
         val poseReport = try {
@@ -163,8 +180,15 @@ internal class VideoFrameAnalysis {
                         "Crop do decoder diverge da calibração do vídeo."
                     }
                     val measured = metrics(image, luma)
-                    if (orientation != null) graph?.add(timestamp, orientation, sampleLuma(image, 640, 360)) {
-                        sampleLuma(image, 1280, 720)
+                    if (orientation != null && graph != null) {
+                        val evidence = if (previousGraphTime != null && previousGraphPose != null && time != null)
+                            VideoSensorConfidence.assess(previousGraphPose!!, orientation, previousGraphTime!!, time, gyroSpeeds)
+                            else emptyMap()
+                        graph.add(timestamp, orientation, sampleLuma(image, 640, 360), evidence) {
+                            sampleLuma(image, 1280, 720)
+                        }
+                        previousGraphTime = time
+                        previousGraphPose = orientation
                     }
                     measured
                 }
@@ -181,11 +205,36 @@ internal class VideoFrameAnalysis {
                 }
             }
             check(!cancelled.get()) { "Análise cancelada." }
+            val recoveryPts = graph?.temporalRecoveryPts().orEmpty()
+            val recoveryStarted = SystemClock.elapsedRealtime()
+            val recoveryCpuStarted = Debug.threadCpuTimeNanos()
+            val recoveryProcessCpuStarted = android.os.Process.getElapsedCpuTime()
+            val recoverySeen = HashSet<Long>()
+            if (timeline.valid && unmatched == 0 && decoded == pts.size && recoveryPts.isNotEmpty()) {
+                decode(videoFile) { timestamp, imageProvider ->
+                    if (timestamp in recoveryPts) imageProvider().use { image ->
+                        check(image.cropRect.left == 0 && image.cropRect.top == 0 && image.cropRect.width() == width && image.cropRect.height() == height) {
+                            "Crop do decoder diverge da calibração durante recuperação temporal."
+                        }
+                        recoverySeen += timestamp
+                        graph!!.recoverTemporal(timestamp, sampleLuma(image, 1280, 720))
+                        peakNativeHeap = maxOf(peakNativeHeap, Debug.getNativeHeapAllocatedSize())
+                    }
+                }
+                check(!cancelled.get()) { "Análise cancelada." }
+                check(recoverySeen == recoveryPts) { "O passe de recuperação não recuperou todos os PTS solicitados." }
+            }
+            val recoveryCost = mapOf("requestedHighResolutionFrames" to recoveryPts.size,
+                "wallMs" to SystemClock.elapsedRealtime() - recoveryStarted,
+                "processCpuMs" to android.os.Process.getElapsedCpuTime() - recoveryProcessCpuStarted,
+                "threadCpuMs" to (Debug.threadCpuTimeNanos() - recoveryCpuStarted) / 1_000_000,
+                "decodePolicy" to "sequential_codec_pass_only_requested_frames_sampled_at_1280x720")
             val poseStart = SystemClock.elapsedRealtime()
             val diagnostics = if (unmatched != 0 || decoded != pts.size) {
                 mapOf("status" to "unverified_container_timeline")
             } else graph?.report() ?: mapOf("status" to "missing_synchronized_geometry_or_opencv")
             diagnostics + timelineDiagnostics + mapOf(
+                "temporalRecoveryCost" to recoveryCost,
                 "decodedFrames" to decoded,
                 "unmatchedDecodedPts" to unmatched,
                 "optimizationAndReportMs" to SystemClock.elapsedRealtime() - poseStart,
