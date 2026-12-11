@@ -85,3 +85,13 @@ A máscara de aquisição foi reconstruída pelo algoritmo existente a partir do
 O refinamento global desta sessão continua rejeitado por desconexão e sete correções excessivas. As três arestas cross-ring ainda são insuficientes para redundância entre sete anéis; o aumento de resolução e a ampliação dos candidatos não resolveram essa falta de correspondências. Os frames têm superfícies pouco texturizadas, saturação e reflexos; a hipótese de rotação pura também pode sofrer com paralaxe e rolling shutter. Esses fatores são limitações possíveis, sem atribuir uma causa única sem medição adicional.
 
 O panorama de diagnóstico permite inspeção e reprocessamento, mas contém descontinuidades visíveis. O alinhamento visual final não foi validado por esta entrega. O processamento em maior resolução custa mais tempo; o heap nativo reportado é uma amostra durante análise, não uma medição de RSS ou de pico de todo o pipeline. Não foram alterados os controles de captura nem solicitada nova gravação. Não houve ARCore, posição 3D, MAX_FEATHER ou preenchimento generativo.
+
+## Artefatos e custo do reprocessamento final
+
+O teste final no POCO passou em 6 min 41 s, e o validador dos artefatos terminou sem erros. Foram preservados os mesmos 32 PTS selecionados originalmente. O panorama diagnóstico final ficou byte a byte idêntico ao da avaliação intermediária, apesar das diferentes poses refinadas rejeitadas, confirmando o uso das orientações originais no fallback.
+
+A análise/decodificação passou de 89.799 s para 192.120 s. A extração das fontes originais levou 140.957 s e a composição 63.700 s. Esses tempos são observações das execuções no dispositivo, sem controle de temperatura ou carga. O heap nativo amostrado durante análise foi 116444144 bytes; não representa o pico total do processo.
+
+Artefatos finais: `tool/output/video-refinement/after/panorama.jpg`, `pose_graph_report.json`, `panorama_report.json`, `keyframe_selection_report.json` e `validation.json`. A comparação das três configurações está em `tool/output/video-refinement/comparison.json`.
+
+Na retomada de 11/12/2026, o APK normal foi instalado com `adb install -r`. A instalação terminou com sucesso, e os hashes SHA-256 do vídeo e do panorama permaneceram idênticos antes e depois. A branch continuou sendo `feature/video-capture`, sem criação de branch, troca ou merge.

@@ -11,6 +11,20 @@ internal class VideoPipelineTest {
     private val identity = SpherePoseRefiner.Quaternion(1.0, 0.0, 0.0, 0.0)
 
     @Test
+    fun temporalRecoveryWindowsPreserveExactEndpointsAndSkipLongIntervals() {
+        val pts = setOf(41_686_466L,41_786_433L,42_786_100L,42_886_066L,
+            101_100_722L,101_200_688L,136_989_088L,137_089_055L,
+            145_086_500L,145_186_466L,146_685_966L,146_785_933L)
+        val windows = VideoTemporalRecovery.windows(pts)
+        assertEquals(4,windows.size)
+        pts.forEach { point -> assertEquals(1,windows.count { point in it }) }
+        assertTrue(windows.none { 80_000_000L in it })
+        assertEquals(41_686_466L,windows.first().first)
+        assertEquals(146_785_933L,windows.last().last)
+        assertTrue(VideoTemporalRecovery.windows(emptySet()).isEmpty())
+    }
+
+    @Test
     fun videoRotationEstimatorHandlesGeneralAxisLargeRotationAndOutliers() {
         val half = Math.toRadians(145.0/2)
         val axis = SpherePoseRefiner.Vec(1.0,2.0,3.0).normalized()

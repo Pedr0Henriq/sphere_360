@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 
@@ -11,7 +12,13 @@ import 'package:integration_test/integration_test.dart';
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   const directory = String.fromEnvironment('VIDEO_SESSION_DIRECTORY');
-  testWidgets('reprocess saved video with honest composition status', (_) async {
+  testWidgets('reprocess saved video with honest composition status', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(
+      body: Center(child: Padding(padding: EdgeInsets.all(24), child: Text(
+        'Reprocessamento offline em andamento.\nMantenha o aplicativo aberto até o teste terminar.\nNenhuma nova captura será realizada.',
+        textAlign: TextAlign.center,
+      ))),
+    )));
     const channel = MethodChannel('sphere_360');
     var lastStep = -1;
     final progress = const EventChannel('sphere_360/video_events')

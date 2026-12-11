@@ -210,8 +210,11 @@ internal class VideoFrameAnalysis {
             val recoveryCpuStarted = Debug.threadCpuTimeNanos()
             val recoveryProcessCpuStarted = android.os.Process.getElapsedCpuTime()
             val recoverySeen = HashSet<Long>()
+            val recoveryWindows = VideoTemporalRecovery.windows(recoveryPts)
+            var recoveryDecoded = 0
             if (timeline.valid && unmatched == 0 && decoded == pts.size && recoveryPts.isNotEmpty()) {
-                decode(videoFile) { timestamp, imageProvider ->
+                for (window in recoveryWindows) decode(videoFile, window) { timestamp, imageProvider ->
+                    recoveryDecoded++
                     if (timestamp in recoveryPts) imageProvider().use { image ->
                         check(image.cropRect.left == 0 && image.cropRect.top == 0 && image.cropRect.width() == width && image.cropRect.height() == height) {
                             "Crop do decoder diverge da calibração durante recuperação temporal."
@@ -228,7 +231,9 @@ internal class VideoFrameAnalysis {
                 "wallMs" to SystemClock.elapsedRealtime() - recoveryStarted,
                 "processCpuMs" to android.os.Process.getElapsedCpuTime() - recoveryProcessCpuStarted,
                 "threadCpuMs" to (Debug.threadCpuTimeNanos() - recoveryCpuStarted) / 1_000_000,
-                "decodePolicy" to "sequential_codec_pass_only_requested_frames_sampled_at_1280x720")
+                "decoderOutputFrames" to recoveryDecoded,
+                "decoderWindows" to recoveryWindows.map { mapOf("firstPtsUs" to it.first, "lastPtsUs" to it.last) },
+                "decodePolicy" to "seek_previous_sync_per_window_stop_after_last_endpoint_only_requested_frames_sampled")
             val poseStart = SystemClock.elapsedRealtime()
             val diagnostics = if (unmatched != 0 || decoded != pts.size) {
                 mapOf("status" to "unverified_container_timeline")
@@ -373,13 +378,14 @@ internal class VideoFrameAnalysis {
             extractor.getTrackFormat(index).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true
         }
 
-    private fun decode(file: File, onFrame: (Long, () -> Image) -> Unit) {
+    private fun decode(file: File, window: LongRange? = null, onFrame: (Long, () -> Image) -> Unit) {
         val extractor = MediaExtractor()
         var decoder: MediaCodec? = null
         try {
             extractor.setDataSource(file.path)
             val track = videoTrack(extractor)
             extractor.selectTrack(track)
+            if (window != null) extractor.seekTo(window.first, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
             val format = extractor.getTrackFormat(track)
             format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
             val codec = MediaCodec.createDecoderByType(checkNotNull(format.getString(MediaFormat.KEY_MIME)))
@@ -404,6 +410,7 @@ internal class VideoFrameAnalysis {
                 val index = codec.dequeueOutputBuffer(info, 5_000)
                 if (index >= 0) {
                     try {
+                        if (info.size > 0 && window != null && info.presentationTimeUs > window.last) return
                         if (info.size > 0) onFrame(info.presentationTimeUs) {
                             checkNotNull(codec.getOutputImage(index)) { "O decoder não expôs uma imagem YUV." }
                         }
