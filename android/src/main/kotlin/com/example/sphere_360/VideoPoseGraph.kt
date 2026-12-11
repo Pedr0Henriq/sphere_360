@@ -546,6 +546,37 @@ internal class VideoPoseGraph(
         )
     }
 
+    /** Immutable inputs for an offline replay of the exact optimization pass.
+     * The accepted visual measurements are exported without changing the graph. */
+    fun replayData(report: Map<String, Any?>): Map<String, Any?> = mapOf(
+        "schemaVersion" to 1,
+        "optimizer" to "video_rotation_refinement_28_sweeps_huber_3_passes",
+        "nodes" to nodes.map { node -> mapOf(
+            "ptsUs" to node.pts,
+            "ring" to node.ring,
+            "originalQuaternion" to listOf(node.pose.w, node.pose.x, node.pose.y, node.pose.z),
+            "sensorConfidence" to node.sensorConfidence,
+        ) },
+        "components" to componentNodes(),
+        "edges" to edges.map { edge ->
+            val c = edge.constraint
+            mapOf(
+                "from" to c.from, "to" to c.to, "kind" to edge.kind,
+                "weight" to c.weight,
+                "rotation" to listOf(c.rotation.w, c.rotation.x, c.rotation.y, c.rotation.z),
+                "bearings" to edge.bearings.map { (a, b) ->
+                    listOf(listOf(a.x, a.y, a.z), listOf(b.x, b.y, b.z))
+                },
+            )
+        },
+        "expected" to mapOf(
+            "correctionMaxDegrees" to report["correctionMaxDegrees"],
+            "angularResidualBeforeDegrees" to report["angularResidualBeforeDegrees"],
+            "angularResidualAfterDegrees" to report["angularResidualAfterDegrees"],
+            "excessiveCorrectionNodes" to report["excessiveCorrectionNodes"],
+        ),
+    )
+
     private fun residual(poses: List<Quaternion>): Double? =
         edges.takeIf { it.isNotEmpty() }?.map { edgeResidual(it, poses) }?.average()
 

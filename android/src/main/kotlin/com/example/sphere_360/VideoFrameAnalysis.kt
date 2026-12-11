@@ -155,6 +155,7 @@ internal class VideoFrameAnalysis {
             ), sensorOrientation, List(ringPitches?.length() ?: 0) { ringPitches!!.getDouble(it) }, auditPairs)
         } else null
         val decodeStart = SystemClock.elapsedRealtime()
+        var replayData: Map<String, Any?>? = null
         val poseReport = try {
             decode(videoFile) { timestamp, imageProvider ->
                 decoded++
@@ -237,7 +238,10 @@ internal class VideoFrameAnalysis {
             val poseStart = SystemClock.elapsedRealtime()
             val diagnostics = if (unmatched != 0 || decoded != pts.size) {
                 mapOf("status" to "unverified_container_timeline")
-            } else graph?.report() ?: mapOf("status" to "missing_synchronized_geometry_or_opencv")
+            } else graph?.let { current -> current.report().also {
+                if ((it["pairsAccepted"] as? Int ?: 0) > 0) replayData = current.replayData(it)
+            } }
+                ?: mapOf("status" to "missing_synchronized_geometry_or_opencv")
             diagnostics + timelineDiagnostics + mapOf(
                 "temporalRecoveryCost" to recoveryCost,
                 "decodedFrames" to decoded,
@@ -276,6 +280,11 @@ internal class VideoFrameAnalysis {
             },
             "compositionPtsUs" to compositionFrames.map { it.ptsUs },
         ) + timelineDiagnostics
+        if (replayData == null) {
+            val oldReplay = File(directory, "pose_graph_replay.json")
+            check(!oldReplay.exists() || oldReplay.delete()) { "Falha ao remover replay antigo." }
+        }
+        else publish(directory, "pose_graph_replay.json", checkNotNull(replayData))
         publish(directory, "pose_graph_report.json", poseReport)
         publish(directory, "keyframe_selection_report.json", report)
         if (compose) {
