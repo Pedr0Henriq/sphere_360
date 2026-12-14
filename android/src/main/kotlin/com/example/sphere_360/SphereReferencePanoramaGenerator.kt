@@ -220,37 +220,284 @@ internal class SphereReferencePanoramaGenerator {
     }
 
     private fun seamLabels(projected: List<LowProjection>, width: Int, height: Int): IntArray {
-        val count = width * height
-        val labels = IntArray(count) { -1 }
-        for (p in 0 until count) {
-            var best = -1; var bestScore = -1f
-            projected.forEachIndexed { index, frame -> if (frame.valid[p] && frame.score[p] > bestScore) { best = index; bestScore = frame.score[p] } }
-            labels[p] = best
-        }
-        // ICM COLOR_GRAD: aproxima o DpSeamFinder mantendo coerência espacial,
-        // penalizando diferença de cor e trocas de label entre vizinhos.
-        repeat(6) {
-            for (y in 0 until height) for (x in 0 until width) {
-                val p = y * width + x
-                val neighbor = intArrayOf(labels[y * width + if (x == 0) width - 1 else x - 1], labels[y * width + if (x == width - 1) 0 else x + 1], labels[max(0, y - 1) * width + x], labels[min(height - 1, y + 1) * width + x])
-                var best = labels[p]; var bestCost = Float.POSITIVE_INFINITY
-                projected.forEachIndexed { i, frame ->
-                    if (!frame.valid[p]) return@forEachIndexed
-                    var cost = (1f - frame.score[p]) * .45f
-                    neighbor.forEach { n ->
-                        if (n >= 0 && n != i && projected[n].valid[p]) {
-                            // COLOR_GRAD's local preference: avoid crossing a
-                            // high-contrast transition when both sources are
-                            // valid at the same equirectangular sample.
-                            cost += .20f + colorDistance(frame.pixels[p], projected[n].pixels[p]) * .35f
+        // Coarse pass (4x downsampled) uses priority-queue region growing that
+        // traverses high-contrast/parallax objects rapidly so seams meet in
+        // smooth, low-disagreement areas (floor, walls, ceiling).
+        val coarseW = max(16, width / 4)
+        val coarseH = max(8, height / 4)
+        val coarseProjected = projected.map { downsampleProjection(it, width, height, coarseW, coarseH) }
+        val coarseLabels = computeCoarseSeamLabels(coarseProjected, coarseW, coarseH)
+        refineSeamLabels(coarseProjected, coarseLabels, coarseW, coarseH, iterations = 4)
+
+        val labels = IntArray(width * height) { -1 }
+        for (y in 0 until height) {
+            val cy = min(coarseH - 1, y * coarseH / height)
+            val coarseRow = cy * coarseW
+            val row = y * width
+            for (x in 0 until width) {
+                val p = row + x
+                val candidate = coarseLabels[coarseRow + min(coarseW - 1, x * coarseW / width)]
+                if (candidate in projected.indices && projected[candidate].valid[p]) {
+                    labels[p] = candidate
+                } else {
+                    var best = -1
+                    var bestScore = -1f
+                    for (i in projected.indices) {
+                        val frame = projected[i]
+                        if (frame.valid[p] && frame.score[p] > bestScore) {
+                            best = i
+                            bestScore = frame.score[p]
                         }
                     }
-                    if (cost < bestCost) { bestCost = cost; best = i }
+                    labels[p] = best
                 }
-                labels[p] = best
             }
         }
+        refineSeamLabels(projected, labels, width, height, iterations = 4)
         return labels
+    }
+
+    /**
+     * Multi-source Dijkstra seam placement: each frame grows outward from its
+     * highest-score center pixel. Traversal cost is very low over pixels with
+     * high inter-frame color disagreement (parallax) or strong edges, so the
+     * first frame reaching an object claims it whole and seams naturally land
+     * in smooth, consistent background regions.
+     */
+    internal fun computeCoarseSeamLabels(
+        projected: List<LowProjection>,
+        width: Int,
+        height: Int,
+    ): IntArray {
+        val count = width * height
+        val labels = IntArray(count) { -1 }
+        if (projected.isEmpty()) return labels
+        val gradients = projected.map { computeGradientMap(it, width, height) }
+        val dist = FloatArray(count) { Float.POSITIVE_INFINITY }
+
+        // Precompute per-pixel maximum disagreement among valid overlapping frames.
+        val disagreement = FloatArray(count)
+        for (p in 0 until count) {
+            var firstColor = 0
+            var hasFirst = false
+            var maxDiff = 0f
+            for (i in projected.indices) {
+                val frame = projected[i]
+                if (!frame.valid[p]) continue
+                val c = frame.pixels[p]
+                if (!hasFirst) {
+                    firstColor = c
+                    hasFirst = true
+                } else {
+                    val d = colorDistance(firstColor, c)
+                    if (d > maxDiff) maxDiff = d
+                }
+            }
+            disagreement[p] = maxDiff
+        }
+
+        data class Node(val pixel: Int, val label: Int, val cost: Float) : Comparable<Node> {
+            override fun compareTo(other: Node): Int = cost.compareTo(other.cost)
+        }
+        val queue = java.util.PriorityQueue<Node>()
+
+        // Seed each frame at its best-score pixel (optical center on the sphere).
+        for (i in projected.indices) {
+            val frame = projected[i]
+            var seed = -1
+            var bestScore = -1f
+            for (p in 0 until count) {
+                if (frame.valid[p] && frame.score[p] > bestScore) {
+                    bestScore = frame.score[p]
+                    seed = p
+                }
+            }
+            if (seed >= 0) {
+                dist[seed] = 0f
+                labels[seed] = i
+                queue.add(Node(seed, i, 0f))
+            }
+        }
+
+        while (queue.isNotEmpty()) {
+            val current = queue.poll() ?: break
+            if (current.cost > dist[current.pixel]) continue
+            val frame = projected[current.label]
+            val gradMap = gradients[current.label]
+            val p = current.pixel
+            val x = p % width
+            val y = p / width
+            val neighbors = intArrayOf(
+                y * width + if (x == 0) width - 1 else x - 1,
+                y * width + if (x == width - 1) 0 else x + 1,
+                max(0, y - 1) * width + x,
+                min(height - 1, y + 1) * width + x,
+            )
+            for (n in neighbors) {
+                if (n == p || !frame.valid[n]) continue
+                val edgeActivity = 20.0f * disagreement[n] + 6.0f * gradMap[n]
+                val step = (1.0f + 0.35f * (1f - frame.score[n])) / (1.0f + edgeActivity)
+                val nextCost = current.cost + step
+                if (nextCost < dist[n]) {
+                    dist[n] = nextCost
+                    labels[n] = current.label
+                    queue.add(Node(n, current.label, nextCost))
+                }
+            }
+        }
+
+        // Fill any disconnected valid pixels with their highest-score frame.
+        for (p in 0 until count) {
+            if (labels[p] >= 0) continue
+            var best = -1
+            var bestScore = -1f
+            for (i in projected.indices) {
+                val frame = projected[i]
+                if (frame.valid[p] && frame.score[p] > bestScore) {
+                    best = i
+                    bestScore = frame.score[p]
+                }
+            }
+            labels[p] = best
+        }
+        return labels
+    }
+
+    private fun downsampleProjection(
+        source: LowProjection,
+        width: Int,
+        height: Int,
+        targetW: Int,
+        targetH: Int,
+    ): LowProjection {
+        val count = targetW * targetH
+        val pixels = IntArray(count)
+        val valid = BooleanArray(count)
+        val score = FloatArray(count) { -1f }
+        for (ty in 0 until targetH) {
+            val sy = min(height - 1, (ty * height + height / 2) / targetH)
+            val sRow = sy * width
+            val tRow = ty * targetW
+            for (tx in 0 until targetW) {
+                val sx = min(width - 1, (tx * width + width / 2) / targetW)
+                val sp = sRow + sx
+                val tp = tRow + tx
+                if (source.valid[sp]) {
+                    pixels[tp] = source.pixels[sp]
+                    valid[tp] = true
+                    score[tp] = source.score[sp]
+                }
+            }
+        }
+        return LowProjection(pixels, valid, score)
+    }
+
+    internal fun refineSeamLabels(
+        projected: List<LowProjection>,
+        labels: IntArray,
+        width: Int,
+        height: Int,
+        iterations: Int,
+    ) {
+        val gradients = projected.map { computeGradientMap(it, width, height) }
+        val candidates = IntArray(5)
+        for (iter in 0 until iterations) {
+            val reverse = iter % 2 == 1
+            val yRange = if (reverse) (height - 1 downTo 0) else (0 until height)
+            val xRange = if (reverse) (width - 1 downTo 0) else (0 until width)
+            for (y in yRange) {
+                val row = y * width
+                val upRow = max(0, y - 1) * width
+                val downRow = min(height - 1, y + 1) * width
+                for (x in xRange) {
+                    val p = row + x
+                    val current = labels[p]
+                    if (current < 0) continue
+                    val p0 = row + if (x == 0) width - 1 else x - 1
+                    val p1 = row + if (x == width - 1) 0 else x + 1
+                    val p2 = upRow + x
+                    val p3 = downRow + x
+                    val n0 = labels[p0]
+                    val n1 = labels[p1]
+                    val n2 = labels[p2]
+                    val n3 = labels[p3]
+                    // Fast path: interior pixel whose 4 neighbors share the same label.
+                    if (n0 == current && n1 == current && n2 == current && n3 == current) continue
+
+                    var candidateCount = 0
+                    fun addCandidate(id: Int) {
+                        if (id < 0 || !projected[id].valid[p]) return
+                        for (k in 0 until candidateCount) if (candidates[k] == id) return
+                        candidates[candidateCount++] = id
+                    }
+                    addCandidate(current)
+                    addCandidate(n0)
+                    addCandidate(n1)
+                    addCandidate(n2)
+                    addCandidate(n3)
+                    if (candidateCount <= 1) continue
+
+                    var best = current
+                    var bestCost = Float.POSITIVE_INFINITY
+                    for (c in 0 until candidateCount) {
+                        val i = candidates[c]
+                        val frame = projected[i]
+                        val gradI = gradients[i][p]
+                        var cost = (1f - frame.score[p]) * .22f
+                        fun neighborPenalty(neighborPixel: Int, n: Int) {
+                            if (n >= 0 && n != i) {
+                                val other = projected[n]
+                                val diffP = if (other.valid[p]) colorDistance(frame.pixels[p], other.pixels[p]) else 0f
+                                val diffQ = if (frame.valid[neighborPixel] && other.valid[neighborPixel]) {
+                                    colorDistance(frame.pixels[neighborPixel], other.pixels[neighborPixel])
+                                } else {
+                                    diffP
+                                }
+                                val gradP = gradI + if (other.valid[p]) gradients[n][p] else 0f
+                                val gradQ = (if (frame.valid[neighborPixel]) gradients[i][neighborPixel] else gradI) +
+                                    if (other.valid[neighborPixel]) gradients[n][neighborPixel] else 0f
+                                // Symmetric COLOR_GRAD edge cost across both endpoints (p, neighborPixel).
+                                cost += .18f + (diffP + diffQ) * .70f + (gradP + gradQ) * .325f
+                            }
+                        }
+                        neighborPenalty(p0, n0)
+                        neighborPenalty(p1, n1)
+                        neighborPenalty(p2, n2)
+                        neighborPenalty(p3, n3)
+                        if (cost < bestCost) {
+                            bestCost = cost
+                            best = i
+                        }
+                    }
+                    labels[p] = best
+                }
+            }
+        }
+    }
+
+    private fun computeGradientMap(frame: LowProjection, width: Int, height: Int): FloatArray {
+        val grad = FloatArray(width * height)
+        for (y in 0 until height) {
+            val row = y * width
+            val upRow = max(0, y - 1) * width
+            val downRow = min(height - 1, y + 1) * width
+            for (x in 0 until width) {
+                val p = row + x
+                if (!frame.valid[p]) continue
+                val xl = row + if (x == 0) width - 1 else x - 1
+                val xr = row + if (x == width - 1) 0 else x + 1
+                val yu = upRow + x
+                val yd = downRow + x
+                val gx = if (frame.valid[xl] && frame.valid[xr]) {
+                    abs(luminance(frame.pixels[xr]) - luminance(frame.pixels[xl]))
+                } else 0.0
+                val gy = if (frame.valid[yu] && frame.valid[yd]) {
+                    abs(luminance(frame.pixels[yd]) - luminance(frame.pixels[yu]))
+                } else 0.0
+                grad[p] = ((gx + gy) / 510.0).toFloat().coerceIn(0f, 1f)
+            }
+        }
+        return grad
     }
 
     private fun exposureGains(projected: List<LowProjection>, count: Int): DoubleArray {
@@ -425,10 +672,17 @@ internal class SphereReferencePanoramaGenerator {
                     if (w <= 0f) continue
                     val a = out[p]
                     val b = secondary[p]
-                    val inv = 1f - w
-                    val r = (((a shr 16) and 0xff) * inv + ((b shr 16) and 0xff) * w).toInt().coerceIn(0, 255)
-                    val g = (((a shr 8) and 0xff) * inv + ((b shr 8) and 0xff) * w).toInt().coerceIn(0, 255)
-                    val bl = ((a and 0xff) * inv + (b and 0xff) * w).toInt().coerceIn(0, 255)
+                    // Color-gated feathering: blend smoothly across matching surfaces
+                    // (floor, walls, ceiling), but suppress transparency where parallax
+                    // causes strong disagreement (monitors, keyboards, people) to avoid ghosting.
+                    val diff = colorDistance(a, b)
+                    val gate = ((0.22f - diff) / 0.14f).coerceIn(0f, 1f)
+                    val effectiveW = w * gate
+                    if (effectiveW <= 0f) continue
+                    val inv = 1f - effectiveW
+                    val r = (((a shr 16) and 0xff) * inv + ((b shr 16) and 0xff) * effectiveW).toInt().coerceIn(0, 255)
+                    val g = (((a shr 8) and 0xff) * inv + ((b shr 8) and 0xff) * effectiveW).toInt().coerceIn(0, 255)
+                    val bl = ((a and 0xff) * inv + (b and 0xff) * effectiveW).toInt().coerceIn(0, 255)
                     out[p] = (0xff shl 24) or (r shl 16) or (g shl 8) or bl
                 }
             }
@@ -505,12 +759,13 @@ internal class SphereReferencePanoramaGenerator {
         return (0xff shl 24) or (r shl 16) or (g shl 8) or bl
     }
     private fun applyGain(color: Int, gain: Double)=Color.rgb((Color.red(color)*gain).toInt().coerceIn(0,255),(Color.green(color)*gain).toInt().coerceIn(0,255),(Color.blue(color)*gain).toInt().coerceIn(0,255))
-    private fun luminance(color:Int)=.299*Color.red(color)+.587*Color.green(color)+.114*Color.blue(color)
+    private fun luminance(color: Int) =
+        .299 * ((color shr 16) and 0xff) + .587 * ((color shr 8) and 0xff) + .114 * (color and 0xff)
     private fun colorDistance(a: Int, b: Int): Float {
-        val dr = (Color.red(a) - Color.red(b)).toDouble()
-        val dg = (Color.green(a) - Color.green(b)).toDouble()
-        val db = (Color.blue(a) - Color.blue(b)).toDouble()
-        return (sqrt(dr*dr + dg*dg + db*db) / 441.6729559).toFloat()
+        val dr = (((a shr 16) and 0xff) - ((b shr 16) and 0xff)).toDouble()
+        val dg = (((a shr 8) and 0xff) - ((b shr 8) and 0xff)).toDouble()
+        val db = ((a and 0xff) - (b and 0xff)).toDouble()
+        return (sqrt(dr * dr + dg * dg + db * db) / 441.6729559).toFloat()
     }
 
     private fun intrinsics(

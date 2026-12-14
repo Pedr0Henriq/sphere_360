@@ -92,4 +92,40 @@ internal class SphereSeamComposerTest {
         assertTrue(gains[3] > gains[2] * 1.08)
         assertTrue(gains.all { it in 0.90..1.12 })
     }
+
+    @Test
+    fun seamRefinementMovesBoundaryOutOfHighContrastParallaxObject() {
+        val width = 20
+        val height = 10
+        val count = width * height
+        val white = 0xfff0f0f0.toInt()
+        val dark = 0xff101010.toInt()
+
+        // Both frames cover the whole strip with matching smooth white background,
+        // except a conflicting dark object right at the initial seam (x = 9..11).
+        val pixelsA = IntArray(count) { white }
+        val pixelsB = IntArray(count) { white }
+        val validA = BooleanArray(count) { true }
+        val validB = BooleanArray(count) { true }
+        val scoreA = FloatArray(count) { p -> 1f - (p % width).toFloat() / width }
+        val scoreB = FloatArray(count) { p -> (p % width).toFloat() / width }
+        for (y in 2..7) {
+            for (x in 9..11) {
+                pixelsA[y * width + x] = dark
+            }
+        }
+        val generator = SphereReferencePanoramaGenerator()
+        val projected = listOf(
+            SphereReferencePanoramaGenerator.LowProjection(pixelsA, validA, scoreA),
+            SphereReferencePanoramaGenerator.LowProjection(pixelsB, validB, scoreB),
+        )
+        val labels = generator.computeCoarseSeamLabels(projected, width, height)
+        generator.refineSeamLabels(projected, labels, width, height, iterations = 4)
+        // The seam should no longer slice right through the middle of the dark object (x=9 vs x=10).
+        var cutsInsideObject = 0
+        for (y in 3..6) {
+            if (labels[y * width + 9] != labels[y * width + 10]) cutsInsideObject++
+        }
+        assertEquals(0, cutsInsideObject)
+    }
 }
