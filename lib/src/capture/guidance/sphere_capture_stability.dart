@@ -6,9 +6,9 @@ enum SphereCaptureReadiness { misaligned, moving, stabilizing, ready }
 
 class SphereCaptureStabilityConfig {
   const SphereCaptureStabilityConfig({
-    this.angularToleranceDegrees = 3,
-    this.maximumAngularSpeedDegreesPerSecond = 3,
-    this.requiredStableDuration = const Duration(milliseconds: 700),
+    this.angularToleranceDegrees = 5,
+    this.maximumAngularSpeedDegreesPerSecond = 8,
+    this.requiredStableDuration = const Duration(milliseconds: 180),
   });
 
   final double angularToleranceDegrees;

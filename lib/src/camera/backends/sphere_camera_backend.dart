@@ -11,6 +11,7 @@ class SphereCameraPhoto {
     this.height,
     this.sensorTimestamp,
     this.sensorTimestampSource,
+    this.exposureTimeNanos,
     this.effectiveDistortionCorrectionMode,
   });
 
@@ -19,6 +20,7 @@ class SphereCameraPhoto {
   final int? height;
   final int? sensorTimestamp;
   final int? sensorTimestampSource;
+  final int? exposureTimeNanos;
   final int? effectiveDistortionCorrectionMode;
 }
 

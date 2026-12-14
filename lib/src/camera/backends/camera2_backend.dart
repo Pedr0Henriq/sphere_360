@@ -78,6 +78,7 @@ class Camera2Backend implements SphereCameraBackend {
       height: capture.height,
       sensorTimestamp: capture.sensorTimestamp,
       sensorTimestampSource: _requireInitialization().sensorTimestampSource,
+      exposureTimeNanos: capture.exposureTimeNanos,
       effectiveDistortionCorrectionMode:
           capture.effectiveDistortionCorrectionMode,
     );

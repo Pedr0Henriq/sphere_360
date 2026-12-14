@@ -43,6 +43,7 @@ class Camera2Capture {
     required this.width,
     required this.height,
     this.sensorTimestamp,
+    this.exposureTimeNanos,
     this.effectiveDistortionCorrectionMode,
   });
 
@@ -51,6 +52,7 @@ class Camera2Capture {
   final int width;
   final int height;
   final int? sensorTimestamp;
+  final int? exposureTimeNanos;
   final int? effectiveDistortionCorrectionMode;
 
   factory Camera2Capture.fromMap(Map<String, dynamic> map) {
@@ -60,6 +62,7 @@ class Camera2Capture {
       width: (map['width'] as num).toInt(),
       height: (map['height'] as num).toInt(),
       sensorTimestamp: (map['sensorTimestamp'] as num?)?.toInt(),
+      exposureTimeNanos: (map['exposureTimeNanos'] as num?)?.toInt(),
       effectiveDistortionCorrectionMode:
           (map['effectiveDistortionCorrectionMode'] as num?)?.toInt(),
     );

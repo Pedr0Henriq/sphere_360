@@ -45,7 +45,7 @@ void main() {
 
       expect(
         SphereCaptureStability.evaluate(
-          orientationErrorDegrees: 3.1,
+          orientationErrorDegrees: 5.1,
           angularSpeedDegreesPerSecond: 0,
           stableDuration: Duration(seconds: 2),
           config: config,
@@ -54,8 +54,8 @@ void main() {
       );
       expect(
         SphereCaptureStability.evaluate(
-          orientationErrorDegrees: 2,
-          angularSpeedDegreesPerSecond: 3.1,
+          orientationErrorDegrees: 4,
+          angularSpeedDegreesPerSecond: 8.1,
           stableDuration: Duration(seconds: 2),
           config: config,
         ),
@@ -63,18 +63,18 @@ void main() {
       );
       expect(
         SphereCaptureStability.evaluate(
-          orientationErrorDegrees: 2,
-          angularSpeedDegreesPerSecond: 1,
-          stableDuration: Duration(milliseconds: 699),
+          orientationErrorDegrees: 4,
+          angularSpeedDegreesPerSecond: 5,
+          stableDuration: Duration(milliseconds: 179),
           config: config,
         ),
         SphereCaptureReadiness.stabilizing,
       );
       expect(
         SphereCaptureStability.evaluate(
-          orientationErrorDegrees: 2,
-          angularSpeedDegreesPerSecond: 1,
-          stableDuration: Duration(milliseconds: 700),
+          orientationErrorDegrees: 4,
+          angularSpeedDegreesPerSecond: 5,
+          stableDuration: Duration(milliseconds: 180),
           config: config,
         ),
         SphereCaptureReadiness.ready,

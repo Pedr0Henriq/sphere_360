@@ -43,6 +43,10 @@ internal class Camera2Controller(
     private var highQualityNoiseReductionSupported = false
     private var highQualityEdgeSupported = false
     private var highQualityShadingSupported = false
+    private var aeLockAvailable = false
+    private var awbLockAvailable = false
+    @Volatile
+    private var exposureLocked = false
     private var previewSize: Size? = null
     private var jpegSize: Size? = null
 
@@ -90,6 +94,7 @@ internal class Camera2Controller(
             }
 
             started = true
+            exposureLocked = false
             cameraId = requestedCameraId
             startResult = ResultOnce(mainHandler, result)
         }
@@ -163,13 +168,23 @@ internal class Camera2Controller(
                     CameraDevice.TEMPLATE_STILL_CAPTURE
                 ).apply {
                     addTarget(reader.surface)
+                    producerSurface?.takeIf { it.isValid }?.let { addTarget(it) }
                     set(
                         CaptureRequest.CONTROL_MODE,
                         CameraMetadata.CONTROL_MODE_AUTO
                     )
                     set(
+                        CaptureRequest.CONTROL_AE_MODE,
+                        CameraMetadata.CONTROL_AE_MODE_ON
+                    )
+                    applyExposureLock(this)
+                    set(
                         CaptureRequest.JPEG_ORIENTATION,
                         sensorOrientation
+                    )
+                    set(
+                        CaptureRequest.JPEG_QUALITY,
+                        CAPTURE_JPEG_QUALITY
                     )
                 }.build()
 
@@ -184,12 +199,15 @@ internal class Camera2Controller(
                             pending.sensorTimestamp = captureResult.get(
                                 CaptureResult.SENSOR_TIMESTAMP
                             )
+                            pending.exposureTimeNanos = captureResult.get(
+                                CaptureResult.SENSOR_EXPOSURE_TIME
+                            )
                             pending.effectiveDistortionCorrectionMode =
                                 captureResult.get(
                                     CaptureResult.DISTORTION_CORRECTION_MODE
                                 )
                             pending.captureCompleted = true
-                            resumePreview()
+                            lockExposureAfterFirstCapture()
                             completePendingCaptureIfReady()
                         }
 
@@ -320,6 +338,14 @@ internal class Camera2Controller(
                 CameraCharacteristics.SHADING_AVAILABLE_MODES
             )?.contains(CameraMetadata.SHADING_MODE_HIGH_QUALITY) == true
 
+            aeLockAvailable = characteristics.get(
+                CameraCharacteristics.CONTROL_AE_LOCK_AVAILABLE
+            ) == true
+
+            awbLockAvailable = characteristics.get(
+                CameraCharacteristics.CONTROL_AWB_LOCK_AVAILABLE
+            ) == true
+
             val jpegSizes = streamMap.getOutputSizes(ImageFormat.JPEG)
                 ?.toList()
                 ?.takeIf { it.isNotEmpty() }
@@ -330,7 +356,7 @@ internal class Camera2Controller(
                 ?.takeIf { it.isNotEmpty() }
                 ?: error("A câmera não oferece saída de preview.")
 
-            jpegSize = jpegSizes.maxByOrNull { area(it) }
+            jpegSize = chooseJpegSize(jpegSizes)
             previewSize = choosePreviewSize(
                 previewSizes,
                 jpegSize ?: error("Tamanho JPEG indisponível.")
@@ -499,6 +525,7 @@ internal class Camera2Controller(
                 continuousAfMode?.let { mode ->
                     set(CaptureRequest.CONTROL_AF_MODE, mode)
                 }
+                applyExposureLock(this)
                 applyPreviewQuality(this)
             }.build()
 
@@ -559,6 +586,22 @@ internal class Camera2Controller(
     private fun resumePreview() {
         if (started && session != null && surfaceAvailable) {
             startRepeatingPreview()
+        }
+    }
+
+    private fun lockExposureAfterFirstCapture() {
+        if (exposureLocked || (!aeLockAvailable && !awbLockAvailable)) return
+        exposureLocked = true
+        resumePreview()
+    }
+
+    private fun applyExposureLock(builder: CaptureRequest.Builder) {
+        if (!exposureLocked) return
+        if (aeLockAvailable) {
+            builder.set(CaptureRequest.CONTROL_AE_LOCK, true)
+        }
+        if (awbLockAvailable) {
+            builder.set(CaptureRequest.CONTROL_AWB_LOCK, true)
         }
     }
 
@@ -626,6 +669,7 @@ internal class Camera2Controller(
                     "width" to pending.width,
                     "height" to pending.height,
                     "sensorTimestamp" to pending.sensorTimestamp,
+                    "exposureTimeNanos" to pending.exposureTimeNanos,
                     "effectiveDistortionCorrectionMode" to
                         pending.effectiveDistortionCorrectionMode
                 )
@@ -686,6 +730,7 @@ internal class Camera2Controller(
         imageReader?.close()
         imageReader = null
         previewRequest = null
+        exposureLocked = false
         producerSurface = null
         surfaceAvailable = false
     }
@@ -696,6 +741,16 @@ internal class Camera2Controller(
         producer = null
         producerSurface = null
         surfaceAvailable = false
+    }
+
+    private fun chooseJpegSize(sizes: List<Size>): Size {
+        val selected = selectPanoramaJpegSize(
+            sizes.map { it.width to it.height },
+            MAX_CAPTURE_LONG_EDGE
+        )
+        return sizes.firstOrNull {
+            it.width == selected.first && it.height == selected.second
+        } ?: sizes.first()
     }
 
     private fun choosePreviewSize(sizes: List<Size>, jpeg: Size): Size {
@@ -726,6 +781,7 @@ internal class Camera2Controller(
         var width: Int? = null
         var height: Int? = null
         var sensorTimestamp: Long? = null
+        var exposureTimeNanos: Long? = null
         var effectiveDistortionCorrectionMode: Int? = null
         var captureCompleted = false
     }
@@ -747,10 +803,35 @@ internal class Camera2Controller(
         }
     }
 
-    private companion object {
+    internal companion object {
         const val START_TIMEOUT_MS = 15_000L
+        const val MAX_CAPTURE_LONG_EDGE = 3264
+        const val CAPTURE_JPEG_QUALITY: Byte = 92
         const val MAX_PREVIEW_WIDTH = 2560
         const val MAX_PREVIEW_HEIGHT = 1440
         const val PREVIEW_ASPECT_TOLERANCE = 0.03
+
+        /**
+         * Selects a fast panorama capture size preserving the native sensor aspect
+         * ratio while capping the long edge to avoid slow 12-50 MP still captures.
+         */
+        fun selectPanoramaJpegSize(
+            sizes: List<Pair<Int, Int>>,
+            maxLongEdge: Int = MAX_CAPTURE_LONG_EDGE,
+            aspectTolerance: Double = PREVIEW_ASPECT_TOLERANCE
+        ): Pair<Int, Int> {
+            require(sizes.isNotEmpty()) { "Lista de tamanhos JPEG vazia." }
+            val largest = sizes.maxBy { it.first.toLong() * it.second.toLong() }
+            val nativeAspect = largest.first.toDouble() / largest.second.toDouble()
+            val matchingAspect = sizes.filter { (w, h) ->
+                abs(w.toDouble() / h.toDouble() - nativeAspect) <= aspectTolerance
+            }
+            val pool = if (matchingAspect.isNotEmpty()) matchingAspect else sizes
+            val withinCap = pool.filter { (w, h) -> maxOf(w, h) <= maxLongEdge }
+            if (withinCap.isNotEmpty()) {
+                return withinCap.maxBy { it.first.toLong() * it.second.toLong() }
+            }
+            return pool.minBy { it.first.toLong() * it.second.toLong() }
+        }
     }
 }
