@@ -22,7 +22,7 @@ class SpherePanoramaService {
   Future<SpherePanoramaResult> generate({
     required String sessionDirectory,
     String strategy = 'KOTLIN_REFERENCE_PDI',
-    String poseRefinement = 'DISABLED',
+    String poseRefinement = 'VISUAL_REFINEMENT',
   }) async {
     final response = await _channel.invokeMapMethod<String, dynamic>(
       'generatePanorama',

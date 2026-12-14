@@ -32,7 +32,7 @@ internal class SphereReferencePanoramaGenerator {
     fun generate(
         sessionDirectory: File,
         requested: String,
-        refinementMode: SpherePoseRefinementMode = SpherePoseRefinementMode.DISABLED,
+        refinementMode: SpherePoseRefinementMode = SpherePoseRefinementMode.VISUAL_REFINEMENT,
     ): Map<String, Any> {
         require(sessionDirectory.isDirectory) { "Diretório da sessão não encontrado." }
         val manifest = JSONObject(File(sessionDirectory, "session.json").readText())
