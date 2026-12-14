@@ -73,4 +73,23 @@ internal class SphereSeamComposerTest {
         assertTrue(result.meanBlendDistanceRgb > 0.0)
         assertEquals(0, result.artificiallyDarkenedPixels)
     }
+
+    @Test
+    fun globalExposureGainsPropagateAcrossChainWithoutFrameZeroOverlap() {
+        // Frame 0 overlaps 1, 1 overlaps 2, 2 overlaps 3 (frame 3 has no overlap with 0).
+        // Suppose frame 3 is 20% darker than frame 2 (ln(1/0.8) = +0.2231).
+        val step = kotlin.math.ln(1.0 / 0.8)
+        val gains = SphereReferencePanoramaGenerator.solveGlobalExposureGains(
+            count = 4,
+            pairLogRatios = listOf(
+                Triple(0, 1, 0.0),
+                Triple(1, 2, 0.0),
+                Triple(2, 3, step),
+            ),
+        )
+        assertEquals(4, gains.size)
+        // Frame 3 should be brightened relative to frame 2 even without overlapping frame 0.
+        assertTrue(gains[3] > gains[2] * 1.08)
+        assertTrue(gains.all { it in 0.90..1.12 })
+    }
 }

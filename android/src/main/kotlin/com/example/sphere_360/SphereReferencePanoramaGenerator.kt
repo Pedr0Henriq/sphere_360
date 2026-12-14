@@ -75,32 +75,35 @@ internal class SphereReferencePanoramaGenerator {
         val lowW = 1024
         val lowH = 512
         val low = frames.map { project(it, lowW, lowH) }
-        var labels = seamLabels(low, lowW, lowH)
+        val labels = seamLabels(low, lowW, lowH)
         val gains = exposureGains(low, frames.size)
-        val width = 2048
-        val height = 1024
-        val composed = composeHigh(frames, labels, gains, width, height, lowW, lowH)
-        val filtered = filterSeams(composed.pixels, labels, lowW, lowH, width, height)
+        val width = 4096
+        val height = 2048
+        val seamBand = computeSeamBand(labels, lowW, lowH, radius = 6)
+        val composed = composeHigh(frames, labels, gains, width, height, lowW, lowH, seamBand = null)
+        val feathered = composeHigh(frames, labels, gains, width, height, lowW, lowH, seamBand = seamBand)
 
         val rawBitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         rawBitmap.setPixels(composed.pixels, 0, width, 0, 0, width, height)
-        val pdiBitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        pdiBitmap.setPixels(filtered.pixels, 0, width, 0, 0, width, height)
         val rawFile = File(sessionDirectory, "panorama_reference_sem_pdi.jpg")
+        rawFile.outputStream().use { rawBitmap.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+        rawBitmap.recycle()
+
+        val pdiBitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        pdiBitmap.setPixels(feathered.pixels, 0, width, 0, 0, width, height)
         val pdiFile = File(sessionDirectory, "panorama_reference_pdi.jpg")
+        pdiFile.outputStream().use { pdiBitmap.compress(Bitmap.CompressFormat.JPEG, 95, it) }
+        pdiBitmap.recycle()
+
         val finalFile = File(sessionDirectory, "panorama.jpg")
         val blendFile = File(sessionDirectory, "panorama_blend.jpg")
         val maxFile = File(sessionDirectory, "panorama_max.jpg")
-        rawFile.outputStream().use { rawBitmap.compress(Bitmap.CompressFormat.JPEG, 90, it) }
-        pdiFile.outputStream().use { pdiBitmap.compress(Bitmap.CompressFormat.JPEG, 95, it) }
-        rawBitmap.recycle()
-        pdiBitmap.recycle()
         val agentSelection = SpherePostProcessingAgent().select(
             sessionDirectory = sessionDirectory,
             finalFile = finalFile,
             candidates = listOf(
                 SpherePostProcessingAgent.Candidate("REFERENCE_RAW", rawFile, composed.pixels),
-                SpherePostProcessingAgent.Candidate("REFERENCE_PDI", pdiFile, filtered.pixels),
+                SpherePostProcessingAgent.Candidate("REFERENCE_SEAM_FEATHER", pdiFile, feathered.pixels),
             ),
             labels = labels,
             lowWidth = lowW,
@@ -119,11 +122,11 @@ internal class SphereReferencePanoramaGenerator {
         val report = JSONObject()
             .put("method", "codigo_algoritmo_sphere360_reference")
             .put("requestedComposition", requested)
-            .put("executedComposition", "ICM_COLOR_GRAD_APPROX_PLUS_ADAPTIVE_PDI")
+            .put("executedComposition", "ICM_COLOR_GRAD_APPROX_PLUS_SEAM_FEATHER_4K")
             .put("agentSelectedStrategy", agentSelection.selected.id)
             .put("agentReportPath", agentSelection.reportFile.path)
             .put("algorithmSource", "codigo_algoritmo_sphere360/pipeline_panorama_360_kotlin_referencia.py")
-            .put("pdiSource", "codigo_algoritmo_sphere360/filtrar_emendas_panorama.py")
+            .put("pdiSource", "overlap_seam_feather_4k")
             .put("fallbackUsed", false)
             .put("photosProcessed", frames.size)
             .put("width", width).put("height", height)
@@ -131,9 +134,6 @@ internal class SphereReferencePanoramaGenerator {
             .put("uncoveredPixelPercent", 100.0 - coverage)
             .put("lowResolution", "${lowW}x${lowH}")
             .put("exposureGains", gains.toList())
-            .put("pdiFractionPatched", filtered.fractionPatched)
-            .put("pdiMeanAlpha", filtered.meanAlpha)
-            .put("pdiMaxAlpha", filtered.maxAlpha)
             .put("gpano", true)
             .put("warnings", listOf("DpSeamFinder COLOR_GRAD exato do OpenCV não está incluído; labels usam ICM determinístico compatível com a especificação de referência."))
             .put("pose_refinement", poseReport(poseResult, refinementMode, frames.size))
@@ -185,31 +185,37 @@ internal class SphereReferencePanoramaGenerator {
 
     private fun project(frame: Frame, width: Int, height: Int): LowProjection {
         val bitmap = loadOrientedBitmap(frame.path)
+        val bitmapW = bitmap.width
+        val bitmapH = bitmap.height
+        val bitmapPixels = IntArray(bitmapW * bitmapH)
+        bitmap.getPixels(bitmapPixels, 0, bitmapW, 0, 0, bitmapW, bitmapH)
+        bitmap.recycle()
         val pixels = IntArray(width * height)
         val valid = BooleanArray(width * height)
         val score = FloatArray(width * height) { -1f }
         val q = frame.quaternion.conjugate()
-        val tanH = kotlin.math.tan(frame.k.fx / frame.k.cx).let { if (it.isFinite()) it else 1.0 }
-        val tanV = kotlin.math.tan(frame.k.fy / frame.k.cy).let { if (it.isFinite()) it else 1.0 }
-        // K é preferido; os limites acima são equivalentes ao FOV efetivo.
-        for (y in 0 until height) for (x in 0 until width) {
-            val lon = 2.0 * PI * (x + .5) / width - PI
+        val lonCos = DoubleArray(width) { cos(2.0 * PI * (it + .5) / width - PI) }
+        val lonSin = DoubleArray(width) { sin(2.0 * PI * (it + .5) / width - PI) }
+        for (y in 0 until height) {
             val lat = PI / 2 - PI * (y + .5) / height
             val cl = cos(lat)
-            val local = q.rotate(cl * cos(lon), cl * sin(lon), sin(lat))
-            val depth = -local.z
-            if (depth <= 1e-4) continue
-            val u = frame.k.cx + frame.k.fx * local.x / depth
-            val v = frame.k.cy - frame.k.fy * local.y / depth
-            if (u < .5 || v < .5 || u >= bitmap.width - 1.5 || v >= bitmap.height - 1.5) continue
-            val index = y * width + x
-            pixels[index] = sample(bitmap, u, v)
-            valid[index] = true
-            val nx = abs((u - frame.k.cx) / max(frame.k.cx, 1.0))
-            val ny = abs((v - frame.k.cy) / max(frame.k.cy, 1.0))
-            score[index] = sqrt(max(1.0 - nx, 0.0) * max(1.0 - ny, 0.0)).toFloat()
+            val sl = sin(lat)
+            val rowOffset = y * width
+            for (x in 0 until width) {
+                val local = q.rotate(cl * lonCos[x], cl * lonSin[x], sl)
+                val depth = -local.z
+                if (depth <= 1e-4) continue
+                val u = frame.k.cx + frame.k.fx * local.x / depth
+                val v = frame.k.cy - frame.k.fy * local.y / depth
+                if (u < .5 || v < .5 || u >= bitmapW - 1.5 || v >= bitmapH - 1.5) continue
+                val index = rowOffset + x
+                pixels[index] = sample(bitmapPixels, bitmapW, u, v)
+                valid[index] = true
+                val nx = abs((u - frame.k.cx) / max(frame.k.cx, 1.0))
+                val ny = abs((v - frame.k.cy) / max(frame.k.cy, 1.0))
+                score[index] = sqrt(max(1.0 - nx, 0.0) * max(1.0 - ny, 0.0)).toFloat()
+            }
         }
-        bitmap.recycle()
         return LowProjection(pixels, valid, score)
     }
 
@@ -248,105 +254,216 @@ internal class SphereReferencePanoramaGenerator {
     }
 
     private fun exposureGains(projected: List<LowProjection>, count: Int): DoubleArray {
-        val gains = DoubleArray(count) { 1.0 }
-        val reference = projected.first()
-        for (i in 1 until count) {
-            val values = ArrayList<Double>()
-            val current = projected[i]
-            for (p in reference.pixels.indices step 7) if (reference.valid[p] && current.valid[p]) {
-                val a = luminance(reference.pixels[p]).coerceAtLeast(1.0)
-                val b = luminance(current.pixels[p]).coerceAtLeast(1.0)
-                if (a in 18.0..235.0 && b in 18.0..235.0) values += kotlin.math.ln(a / b)
-            }
-            if (values.size >= 32) {
-                values.sort(); gains[i] = exp(values[values.size / 2]).coerceIn(.72, 1.30)
+        val pairLogRatios = ArrayList<Triple<Int, Int, Double>>()
+        for (i in 0 until count) {
+            val first = projected[i]
+            for (j in i + 1 until count) {
+                val second = projected[j]
+                val values = ArrayList<Double>()
+                for (p in first.pixels.indices step 7) {
+                    if (!first.valid[p] || !second.valid[p]) continue
+                    val a = luminance(first.pixels[p]).coerceAtLeast(1.0)
+                    val b = luminance(second.pixels[p]).coerceAtLeast(1.0)
+                    if (a in 30.0..210.0 && b in 30.0..210.0) {
+                        values += kotlin.math.ln(a / b)
+                    }
+                }
+                if (values.size >= 32) {
+                    values.sort()
+                    pairLogRatios += Triple(i, j, values[values.size / 2])
+                }
             }
         }
-        val median = gains.sorted()[gains.size / 2]
-        for (i in gains.indices) gains[i] = (gains[i] / median).coerceIn(.72, 1.30)
-        return gains
+        return solveGlobalExposureGains(count, pairLogRatios)
+    }
+
+    private data class SeamBand(
+        val neighborLabel: IntArray,
+        val neighborWeight: FloatArray,
+    )
+
+    /**
+     * Computes a narrow overlap feathering band around label boundaries in low
+     * resolution. Only pixels near a seam get a secondary neighbor weight
+     * (0.5 right on the seam, tapering smoothly to 0.0 at `radius`), avoiding
+     * dark halos or ghosting away from the seam.
+     */
+    private fun computeSeamBand(
+        labels: IntArray,
+        lowW: Int,
+        lowH: Int,
+        radius: Int,
+    ): SeamBand {
+        val count = lowW * lowH
+        val neighbor = IntArray(count) { -1 }
+        val dist = IntArray(count) { radius + 1 }
+        for (y in 0 until lowH) {
+            val row = y * lowW
+            for (x in 0 until lowW) {
+                val p = row + x
+                val owner = labels[p]
+                if (owner < 0) continue
+                val left = labels[row + if (x == 0) lowW - 1 else x - 1]
+                val right = labels[row + if (x == lowW - 1) 0 else x + 1]
+                val up = labels[max(0, y - 1) * lowW + x]
+                val down = labels[min(lowH - 1, y + 1) * lowW + x]
+                val other = when {
+                    left >= 0 && left != owner -> left
+                    right >= 0 && right != owner -> right
+                    up >= 0 && up != owner -> up
+                    down >= 0 && down != owner -> down
+                    else -> -1
+                }
+                if (other >= 0) {
+                    neighbor[p] = other
+                    dist[p] = 0
+                }
+            }
+        }
+        repeat(radius) {
+            for (y in 0 until lowH) {
+                val row = y * lowW
+                for (x in 0 until lowW) {
+                    val p = row + x
+                    val owner = labels[p]
+                    if (owner < 0 || dist[p] == 0) continue
+                    val nLeft = row + if (x == 0) lowW - 1 else x - 1
+                    val nRight = row + if (x == lowW - 1) 0 else x + 1
+                    val nUp = max(0, y - 1) * lowW + x
+                    val nDown = min(lowH - 1, y + 1) * lowW + x
+                    var bestDist = dist[p]
+                    var bestNeighbor = neighbor[p]
+                    for (cand in intArrayOf(nLeft, nRight, nUp, nDown)) {
+                        if (labels[cand] == owner && neighbor[cand] >= 0 && dist[cand] + 1 < bestDist) {
+                            bestDist = dist[cand] + 1
+                            bestNeighbor = neighbor[cand]
+                        }
+                    }
+                    dist[p] = bestDist
+                    neighbor[p] = bestNeighbor
+                }
+            }
+        }
+        val weight = FloatArray(count) { p ->
+            val d = dist[p]
+            if (d > radius || neighbor[p] < 0) {
+                0f
+            } else {
+                val t = d.toFloat() / (radius + 1).toFloat()
+                val smooth = 1f - t * t * (3f - 2f * t)
+                0.5f * smooth
+            }
+        }
+        return SeamBand(neighbor, weight)
     }
 
     private data class Composed(val pixels: IntArray, val covered: BooleanArray)
-    private fun composeHigh(frames: List<Frame>, labels: IntArray, gains: DoubleArray, width: Int, height: Int, lowW: Int, lowH: Int): Composed {
+    private fun composeHigh(
+        frames: List<Frame>,
+        labels: IntArray,
+        gains: DoubleArray,
+        width: Int,
+        height: Int,
+        lowW: Int,
+        lowH: Int,
+        seamBand: SeamBand?,
+    ): Composed {
         val out = IntArray(width * height)
         val covered = BooleanArray(width * height)
+        val secondary = if (seamBand != null) IntArray(width * height) else null
+        val secondaryValid = if (seamBand != null) BooleanArray(width * height) else null
+        val lonCos = DoubleArray(width) { cos(2.0 * PI * (it + .5) / width - PI) }
+        val lonSin = DoubleArray(width) { sin(2.0 * PI * (it + .5) / width - PI) }
+        val latCos = DoubleArray(height) { cos(PI / 2 - PI * (it + .5) / height) }
+        val latSin = DoubleArray(height) { sin(PI / 2 - PI * (it + .5) / height) }
+
         for ((i, frame) in frames.withIndex()) {
             val bitmap = loadOrientedBitmap(frame.path)
-            val q = frame.quaternion.conjugate()
-            for (y in 0 until height) for (x in 0 until width) {
-                val lowLabel = labels[(min(lowH - 1, y * lowH / height)) * lowW + min(lowW - 1, x * lowW / width)]
-                if (lowLabel != i) continue
-                val lon = 2.0 * PI * (x + .5) / width - PI; val lat = PI / 2 - PI * (y + .5) / height; val cl = cos(lat)
-                val local = q.rotate(cl * cos(lon), cl * sin(lon), sin(lat)); val depth = -local.z
-                if (depth <= 1e-4) continue
-                val u = frame.k.cx + frame.k.fx * local.x / depth; val v = frame.k.cy - frame.k.fy * local.y / depth
-                if (u < .5 || v < .5 || u >= bitmap.width - 1.5 || v >= bitmap.height - 1.5) continue
-                val color = applyGain(sample(bitmap, u, v), gains[i]); out[y * width + x] = color; covered[y * width + x] = true
-            }
+            val bitmapW = bitmap.width
+            val bitmapH = bitmap.height
+            val bitmapPixels = IntArray(bitmapW * bitmapH)
+            bitmap.getPixels(bitmapPixels, 0, bitmapW, 0, 0, bitmapW, bitmapH)
             bitmap.recycle()
+            val q = frame.quaternion.conjugate()
+            val gain = gains[i]
+            for (y in 0 until height) {
+                val lowRow = min(lowH - 1, y * lowH / height) * lowW
+                val cl = latCos[y]
+                val sl = latSin[y]
+                val outRow = y * width
+                for (x in 0 until width) {
+                    val lp = lowRow + min(lowW - 1, x * lowW / width)
+                    val isPrimary = labels[lp] == i
+                    val isSecondary = seamBand != null && seamBand.neighborLabel[lp] == i
+                    if (!isPrimary && !isSecondary) continue
+                    val local = q.rotate(cl * lonCos[x], cl * lonSin[x], sl)
+                    val depth = -local.z
+                    if (depth <= 1e-4) continue
+                    val u = frame.k.cx + frame.k.fx * local.x / depth
+                    val v = frame.k.cy - frame.k.fy * local.y / depth
+                    if (u < .5 || v < .5 || u >= bitmapW - 1.5 || v >= bitmapH - 1.5) continue
+                    val color = applyGain(sample(bitmapPixels, bitmapW, u, v), gain)
+                    val p = outRow + x
+                    if (isPrimary) {
+                        out[p] = color
+                        covered[p] = true
+                    } else if (secondary != null && secondaryValid != null) {
+                        secondary[p] = color
+                        secondaryValid[p] = true
+                    }
+                }
+            }
+        }
+        if (seamBand != null && secondary != null && secondaryValid != null) {
+            for (y in 0 until height) {
+                val lowRow = min(lowH - 1, y * lowH / height) * lowW
+                val outRow = y * width
+                for (x in 0 until width) {
+                    val p = outRow + x
+                    if (!covered[p] || !secondaryValid[p]) continue
+                    val w = seamBand.neighborWeight[lowRow + min(lowW - 1, x * lowW / width)]
+                    if (w <= 0f) continue
+                    val a = out[p]
+                    val b = secondary[p]
+                    val inv = 1f - w
+                    val r = (((a shr 16) and 0xff) * inv + ((b shr 16) and 0xff) * w).toInt().coerceIn(0, 255)
+                    val g = (((a shr 8) and 0xff) * inv + ((b shr 8) and 0xff) * w).toInt().coerceIn(0, 255)
+                    val bl = ((a and 0xff) * inv + (b and 0xff) * w).toInt().coerceIn(0, 255)
+                    out[p] = (0xff shl 24) or (r shl 16) or (g shl 8) or bl
+                }
+            }
         }
         // Revalidação igual à referência: labels podem perder pixels nas
         // bordas após o upsample. Preenche somente com outra fonte válida.
         for ((i, frame) in frames.withIndex()) {
             if (covered.all { it }) break
             val bitmap = loadOrientedBitmap(frame.path)
-            val q = frame.quaternion.conjugate()
-            for (y in 0 until height) for (x in 0 until width) {
-                val p = y * width + x
-                if (covered[p]) continue
-                val lon = 2.0 * PI * (x + .5) / width - PI; val lat = PI / 2 - PI * (y + .5) / height; val cl = cos(lat)
-                val local = q.rotate(cl * cos(lon), cl * sin(lon), sin(lat)); val depth = -local.z
-                if (depth <= 1e-4) continue
-                val u = frame.k.cx + frame.k.fx * local.x / depth; val v = frame.k.cy - frame.k.fy * local.y / depth
-                if (u < .5 || v < .5 || u >= bitmap.width - 1.5 || v >= bitmap.height - 1.5) continue
-                out[p] = applyGain(sample(bitmap, u, v), gains[i]); covered[p] = true
-            }
+            val bitmapW = bitmap.width
+            val bitmapH = bitmap.height
+            val bitmapPixels = IntArray(bitmapW * bitmapH)
+            bitmap.getPixels(bitmapPixels, 0, bitmapW, 0, 0, bitmapW, bitmapH)
             bitmap.recycle()
+            val q = frame.quaternion.conjugate()
+            val gain = gains[i]
+            for (y in 0 until height) {
+                val cl = latCos[y]
+                val sl = latSin[y]
+                val outRow = y * width
+                for (x in 0 until width) {
+                    val p = outRow + x
+                    if (covered[p]) continue
+                    val local = q.rotate(cl * lonCos[x], cl * lonSin[x], sl)
+                    val depth = -local.z
+                    if (depth <= 1e-4) continue
+                    val u = frame.k.cx + frame.k.fx * local.x / depth
+                    val v = frame.k.cy - frame.k.fy * local.y / depth
+                    if (u < .5 || v < .5 || u >= bitmapW - 1.5 || v >= bitmapH - 1.5) continue
+                    out[p] = applyGain(sample(bitmapPixels, bitmapW, u, v), gain)
+                    covered[p] = true
+                }
+            }
         }
         return Composed(out, covered)
-    }
-
-    private data class Filtered(val pixels: IntArray, val fractionPatched: Double, val meanAlpha: Double, val maxAlpha: Double)
-    private fun filterSeams(pixels: IntArray, labels: IntArray, lowW: Int, lowH: Int, width: Int, height: Int): Filtered {
-        val boundary = BooleanArray(lowW * lowH)
-        for (y in 0 until lowH) for (x in 0 until lowW) { val p=y*lowW+x; val l=labels[y*lowW+if(x==0)lowW-1 else x-1]; val r=labels[y*lowW+if(x==lowW-1)0 else x+1]; val u=labels[max(0,y-1)*lowW+x]; val d=labels[min(lowH-1,y+1)*lowW+x]; boundary[p]=labels[p]!=l||labels[p]!=r||labels[p]!=u||labels[p]!=d }
-        val dist = FloatArray(lowW * lowH) { if (boundary[it]) 0f else 999f }
-        repeat(16) { for (y in 0 until lowH) for (x in 0 until lowW) { val p=y*lowW+x; var v=dist[p]; v=min(v,dist[y*lowW+if(x==0)lowW-1 else x-1]+1); v=min(v,dist[y*lowW+if(x==lowW-1)0 else x+1]+1); v=min(v,dist[max(0,y-1)*lowW+x]+1); v=min(v,dist[min(lowH-1,y+1)*lowW+x]+1); dist[p]=v } }
-        val ref=width/2048.0; val band=32*ref
-        val gray = FloatArray(width * height) { p ->
-            val c = pixels[p]
-            (.299f * Color.red(c) + .587f * Color.green(c) + .114f * Color.blue(c))
-        }
-        val lowFrequency = gaussianBlur(gray, width, height, 3.0 * ref)
-        val highSquared = FloatArray(gray.size) { p ->
-            val high = gray[p] - lowFrequency[p]
-            high * high
-        }
-        val energy = gaussianBlur(highSquared, width, height, 9.0 * ref)
-        val blurR = gaussianBlur(FloatArray(gray.size) { Color.red(pixels[it]).toFloat() }, width, height, 10.0 * ref)
-        val blurG = gaussianBlur(FloatArray(gray.size) { Color.green(pixels[it]).toFloat() }, width, height, 10.0 * ref)
-        val blurB = gaussianBlur(FloatArray(gray.size) { Color.blue(pixels[it]).toFloat() }, width, height, 10.0 * ref)
-        val out=pixels.copyOf(); var patched=0; var alphaSum=0.0; var alphaMax=0.0
-        for (y in 0 until height) for (x in 0 until width) {
-            val p = y * width + x
-            val d=dist[min(lowH-1,y*lowH/height)*lowW+min(lowW-1,x*lowW/width)]*width/lowW
-            val t=(d/band).coerceIn(0.0,1.0)
-            val seamAlpha=1-(t*t*(3-2*t))
-            val textureFactor = ((32.0 - sqrt(energy[p].toDouble())) / 32.0)
-                .coerceIn(.20, 1.0).let { it.pow(1.1) }
-            val alpha=(seamAlpha * textureFactor * .9).coerceIn(0.0,1.0)
-            if(alpha>.1)patched++; alphaSum+=alpha; alphaMax=max(alphaMax,alpha)
-            if(alpha>0) {
-                val c = pixels[p]
-                out[p] = Color.rgb(
-                    (Color.red(c) * (1-alpha) + blurR[p] * alpha).toInt().coerceIn(0,255),
-                    (Color.green(c) * (1-alpha) + blurG[p] * alpha).toInt().coerceIn(0,255),
-                    (Color.blue(c) * (1-alpha) + blurB[p] * alpha).toInt().coerceIn(0,255),
-                )
-            }
-        }
-        return Filtered(out,patched.toDouble()/(width*height),alphaSum/(width*height),alphaMax)
     }
 
     /** Separable GaussianBlur with periodic X and clamped Y, matching the
@@ -372,16 +489,20 @@ internal class SphereReferencePanoramaGenerator {
         }
         return output
     }
-    private fun sample(bitmap: Bitmap, u: Double, v: Double): Int {
+    private fun sample(pixels: IntArray, stride: Int, u: Double, v: Double): Int {
         val x = u.toInt(); val y = v.toInt(); val dx = u - x; val dy = v - y
-        val a = bitmap.getPixel(x, y); val b = bitmap.getPixel(x + 1, y)
-        val c = bitmap.getPixel(x, y + 1); val d = bitmap.getPixel(x + 1, y + 1)
-        fun channel(selector: (Int) -> Int): Int {
-            val top = selector(a) * (1 - dx) + selector(b) * dx
-            val bottom = selector(c) * (1 - dx) + selector(d) * dx
-            return (top * (1 - dy) + bottom * dy).toInt().coerceIn(0, 255)
-        }
-        return Color.rgb(channel(Color::red), channel(Color::green), channel(Color::blue))
+        val row0 = y * stride + x
+        val row1 = row0 + stride
+        val a = pixels[row0]; val b = pixels[row0 + 1]
+        val c = pixels[row1]; val d = pixels[row1 + 1]
+        val w00 = (1.0 - dx) * (1.0 - dy)
+        val w10 = dx * (1.0 - dy)
+        val w01 = (1.0 - dx) * dy
+        val w11 = dx * dy
+        val r = (((a shr 16) and 0xff) * w00 + ((b shr 16) and 0xff) * w10 + ((c shr 16) and 0xff) * w01 + ((d shr 16) and 0xff) * w11).toInt().coerceIn(0, 255)
+        val g = (((a shr 8) and 0xff) * w00 + ((b shr 8) and 0xff) * w10 + ((c shr 8) and 0xff) * w01 + ((d shr 8) and 0xff) * w11).toInt().coerceIn(0, 255)
+        val bl = ((a and 0xff) * w00 + (b and 0xff) * w10 + (c and 0xff) * w01 + (d and 0xff) * w11).toInt().coerceIn(0, 255)
+        return (0xff shl 24) or (r shl 16) or (g shl 8) or bl
     }
     private fun applyGain(color: Int, gain: Double)=Color.rgb((Color.red(color)*gain).toInt().coerceIn(0,255),(Color.green(color)*gain).toInt().coerceIn(0,255),(Color.blue(color)*gain).toInt().coerceIn(0,255))
     private fun luminance(color:Int)=.299*Color.red(color)+.587*Color.green(color)+.114*Color.blue(color)
@@ -482,4 +603,35 @@ internal class SphereReferencePanoramaGenerator {
 
     data class Quaternion(val w:Double,val x:Double,val y:Double,val z:Double){fun normalized():Quaternion{val n=sqrt(w*w+x*x+y*y+z*z);return Quaternion(w/n,x/n,y/n,z/n)};fun conjugate()=Quaternion(w,-x,-y,-z);fun rotate(xv:Double,yv:Double,zv:Double):V{val tx=2*(y*zv-z*yv);val ty=2*(z*xv-x*zv);val tz=2*(x*yv-y*xv);return V(xv+w*tx+y*tz-z*ty,yv+w*ty+z*tx-x*tz,zv+w*tz+x*ty-y*tx)}}
     data class V(val x:Double,val y:Double,val z:Double)
+
+    internal companion object {
+        /**
+         * Solves global per-frame exposure gains across all overlapping pairs
+         * (not just against frame 0) so distant rings and opposite directions
+         * stay photometrically consistent.
+         */
+        fun solveGlobalExposureGains(
+            count: Int,
+            pairLogRatios: List<Triple<Int, Int, Double>>,
+        ): DoubleArray {
+            if (count <= 0) return DoubleArray(0)
+            if (count == 1 || pairLogRatios.isEmpty()) return DoubleArray(count) { 1.0 }
+            var logGains = DoubleArray(count)
+            repeat(24) {
+                val sum = DoubleArray(count)
+                val weight = DoubleArray(count) { 0.05 }
+                for ((i, j, logRatio) in pairLogRatios) {
+                    if (i !in 0 until count || j !in 0 until count || i == j) continue
+                    sum[j] += logGains[i] + logRatio
+                    weight[j] += 1.0
+                    sum[i] += logGains[j] - logRatio
+                    weight[i] += 1.0
+                }
+                val next = DoubleArray(count) { sum[it] / weight[it] }
+                logGains = next
+            }
+            val median = logGains.sorted()[count / 2]
+            return DoubleArray(count) { exp(logGains[it] - median).coerceIn(0.90, 1.12) }
+        }
+    }
 }
