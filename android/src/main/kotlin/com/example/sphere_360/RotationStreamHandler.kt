@@ -15,8 +15,10 @@ internal class RotationStreamHandler(
     private val sensorManager =
         context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
 
-    private val rotationSensor =
+    private val rotationSensor: Sensor? =
         sensorManager.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
+            ?: sensorManager.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
+            ?: sensorManager.getDefaultSensor(Sensor.TYPE_GEOMAGNETIC_ROTATION_VECTOR)
 
     private val gyroscopeSensor =
         sensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
@@ -85,7 +87,7 @@ internal class RotationStreamHandler(
             return
         }
 
-        if (event.sensor.type != Sensor.TYPE_ROTATION_VECTOR) {
+        if (event.sensor.type != rotationSensor?.type) {
             return
         }
 

@@ -3,31 +3,11 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:flutter/services.dart';
 import 'package:image_size_getter/file_input.dart';
 import 'package:image_size_getter/image_size_getter.dart';
 
 import '../models/sphere_ai_enhancement_result.dart';
-
-/// Prompt centralizado no cliente para manter o contrato explícito.
-/// O backend também o fixa e nunca aceita prompt arbitrário do dispositivo.
-const sphereAiEnhancementPrompt = '''Edit this existing 360-degree equirectangular panoramic photograph of a real indoor environment.
-
-Your primary task is to harmonize the colors and lighting across the entire panorama.
-
-Important requirements:
-
-1. Make walls that are originally the same white color appear consistently white throughout the image.
-2. Correct visible color and exposure differences caused by photographs captured with different camera exposure settings.
-3. Harmonize the ceiling, walls, and floor while preserving natural lighting.
-4. Minimize the visibility of photographic stitching seams and abrupt color transitions.
-5. Preserve the original room layout, furniture, people, computers, doors, windows, equipment, and architectural structure as closely as possible.
-6. Do not intentionally add, remove, reposition, or redesign any objects.
-7. Maintain realistic photographic textures.
-8. Preserve the 360-degree equirectangular projection and its 2:1 aspect ratio.
-9. Ensure that the left and right edges remain visually continuous for seamless 360-degree viewing.
-10. Prioritize natural color consistency and photorealism over dramatic aesthetic enhancements.
-
-The final result should look like the original physical environment photographed with consistent exposure and white balance.''';
 
 class SphereAiEnhancementException implements Exception {
   const SphereAiEnhancementException(this.message);
@@ -39,11 +19,16 @@ class SphereAiEnhancementException implements Exception {
 /// Gateway remoto fornecido pelo aplicativo hospedeiro. Não conhece a chave
 /// OpenAI e não interfere no pipeline offline de captura/stitching.
 class SphereAiEnhancementService {
-  SphereAiEnhancementService({required this.backendUri, HttpClient? client})
-    : _client = client ?? HttpClient();
+  SphereAiEnhancementService({
+    required this.backendUri,
+    HttpClient? client,
+    MethodChannel? channel,
+  }) : _client = client ?? HttpClient(),
+       _channel = channel ?? const MethodChannel('sphere_360');
 
   final Uri backendUri;
   final HttpClient _client;
+  final MethodChannel _channel;
 
   static const model = 'gpt-image-2.6-sunburst';
   static const outputWidth = 2048;
@@ -68,13 +53,30 @@ class SphereAiEnhancementService {
       );
     }
     final inputInfo = ImageSizeGetter.getSizeResult(FileInput(original)).size;
-    if (inputInfo.width != outputWidth || inputInfo.height != outputHeight) {
+    final Uint8List inputBytes;
+    if (inputInfo.width == outputWidth && inputInfo.height == outputHeight) {
+      inputBytes = await original.readAsBytes();
+    } else if (inputInfo.width > outputWidth &&
+        inputInfo.height > outputHeight &&
+        inputInfo.width == inputInfo.height * 2) {
+      final resized = await _channel.invokeMethod<Uint8List>('resizeJpeg', {
+        'sourcePath': original.path,
+        'width': outputWidth,
+        'height': outputHeight,
+        'quality': 94,
+      });
+      if (resized == null || resized.isEmpty) {
+        throw const SphereAiEnhancementException(
+          'Não foi possível redimensionar o panorama para 2048x1024 antes do envio.',
+        );
+      }
+      inputBytes = resized;
+    } else {
       throw SphereAiEnhancementException(
-        'O panorama precisa ser ${outputWidth}x$outputHeight antes do envio; '
+        'O panorama precisa ter proporção 2:1 com pelo menos ${outputWidth}x$outputHeight antes do envio; '
         'foi encontrado ${inputInfo.width}x${inputInfo.height}.',
       );
     }
-    final inputBytes = await original.readAsBytes();
     if (inputBytes.length > _maxBytes) {
       throw const SphereAiEnhancementException(
         'Panorama excede o limite de 12 MB.',
@@ -96,7 +98,6 @@ class SphereAiEnhancementService {
         _multipartLength(boundary, inputBytes.length),
       );
     request.add(_field(boundary, 'model', model));
-    request.add(_field(boundary, 'prompt', sphereAiEnhancementPrompt));
     request.add(_file(boundary, inputBytes));
     request.add('--$boundary--\r\n'.codeUnits);
     final response = await request.close().timeout(const Duration(minutes: 4));
@@ -141,7 +142,7 @@ class SphereAiEnhancementService {
       'usage': metadata['usage'],
       'left_right_mean_difference': validation.leftRightMeanDifference,
       'validation_warnings': validation.warnings,
-      'prompt': sphereAiEnhancementPrompt,
+      if (metadata['prompt'] != null) 'prompt': metadata['prompt'],
     };
     final reportFile = File('$sessionDirectory/panorama_ai_report.json');
     await reportFile.writeAsString(
@@ -221,7 +222,6 @@ class SphereAiEnhancementService {
 
   int _multipartLength(String boundary, int imageLength) =>
       _field(boundary, 'model', model).length +
-      _field(boundary, 'prompt', sphereAiEnhancementPrompt).length +
       _file(boundary, Uint8List(imageLength)).length +
       '--$boundary--\r\n'.length;
 }

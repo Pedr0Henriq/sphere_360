@@ -5,6 +5,7 @@ import base64
 import json
 import os
 import sys
+import time
 import urllib.error
 import urllib.request
 import uuid
@@ -38,27 +39,29 @@ def load_local_env():
 
 load_local_env()
 
-MODEL = "gpt-image-2.6-sunburst"
+PROVIDER = os.getenv("SPHERE_AI_PROVIDER", "openai").strip().lower()
+MODEL = os.getenv("OPENAI_IMAGE_MODEL", "gpt-image-2.6-sunburst")
+OPENAI_QUALITY = os.getenv("OPENAI_IMAGE_QUALITY", "high")
+BFL_MODEL = os.getenv("BFL_MODEL", "flux-3-image-klein")
+BFL_API_URL = os.getenv("BFL_API_URL", f"https://api.bfl.ai/v1/{BFL_MODEL}")
 SIZE = "2048x1024"
 MAX_BYTES = int(os.getenv("SPHERE_AI_MAX_BYTES", str(12 * 1024 * 1024)))
-PROMPT = """Edit this existing 360-degree equirectangular panoramic photograph of a real indoor environment.
+PROMPT = """Edit this existing 360-degree equirectangular panoramic photograph of a real environment.
 
-Your primary task is to harmonize the colors and lighting across the entire panorama.
+Your primary tasks are to repair remaining stitching artifacts, harmonize lighting and color, and clean up the nadir (bottom edge), while keeping the real scene strictly faithful.
 
 Important requirements:
 
-1. Make walls that are originally the same white color appear consistently white throughout the image.
-2. Correct visible color and exposure differences caused by photographs captured with different camera exposure settings.
-3. Harmonize the ceiling, walls, and floor while preserving natural lighting.
-4. Minimize the visibility of photographic stitching seams and abrupt color transitions.
-5. Preserve the original room layout, furniture, people, computers, doors, windows, equipment, and architectural structure as closely as possible.
-6. Do not intentionally add, remove, reposition, or redesign any objects.
-7. Maintain realistic photographic textures.
-8. Preserve the 360-degree equirectangular projection and its 2:1 aspect ratio.
-9. Ensure that the left and right edges remain visually continuous for seamless 360-degree viewing.
-10. Prioritize natural color consistency and photorealism over dramatic aesthetic enhancements.
+1. Repair visible stitching seams, abrupt color transitions, and minor local parallax misalignments (such as slightly broken straight lines on furniture edges, monitors, floor tiles, walls, or ceiling).
+2. Harmonize exposure, white balance, and color consistency across the ceiling, walls, floor, and sky/windows so surfaces of the same material appear naturally uniform throughout the 360-degree view.
+3. Clean up the nadir region (the bottom edge directly beneath the camera): seamlessly remove any visible photographer clothing, legs, feet, tripod, or capture artifacts and reconstruct the surrounding floor/ground texture naturally and continuously.
+4. Preserve the original layout, architecture, furniture, people (other than the nadir capture artifact), computers, doors, windows, and equipment as closely as possible.
+5. Do not intentionally add, remove, reposition, or redesign objects in the scene outside the nadir cleanup.
+6. Maintain sharp, realistic photographic textures without over-smoothing or artificial HDR effects.
+7. Preserve the exact 360-degree equirectangular projection and 2:1 aspect ratio.
+8. Ensure that the left and right edges wrap seamlessly with matching color, lighting, and geometry for continuous 360-degree viewing.
 
-The final result should look like the original physical environment photographed with consistent exposure and white balance."""
+The final result should look like a clean, photorealistic single-shot 360-degree photograph of the exact same physical environment."""
 
 
 class RequestError(Exception):
@@ -113,7 +116,7 @@ def openai_edit(image):
         "model": MODEL,
         "prompt": PROMPT,
         "size": SIZE,
-        "quality": "high",
+        "quality": OPENAI_QUALITY,
         "output_format": "jpeg",
         "n": "1",
     }, "image", "panorama.jpg", image)
@@ -136,7 +139,84 @@ def openai_edit(image):
         output = base64.b64decode(payload["data"][0]["b64_json"], validate=True)
     except (KeyError, IndexError, ValueError, TypeError) as error:
         raise RequestError(f"OpenAI response did not contain b64_json: {error}", 502)
-    return output, {"request_id": request_id, "usage": payload.get("usage")}
+    return output, {"provider": "openai", "model": MODEL, "request_id": request_id, "usage": payload.get("usage")}
+
+
+def bfl_edit(image):
+    key = os.getenv("BFL_API_KEY")
+    if not key:
+        raise RequestError("BFL_API_KEY is not configured", 503)
+    encoded_image = base64.b64encode(image).decode("ascii")
+    body_dict = {
+        "prompt": PROMPT,
+        "width": 2048,
+        "height": 1024,
+        "output_format": "jpeg",
+    }
+    if BFL_MODEL.startswith("flux-3"):
+        body_dict["images"] = [encoded_image]
+    else:
+        body_dict["input_image"] = encoded_image
+    payload = json.dumps(body_dict).encode("utf-8")
+    submit_request = urllib.request.Request(
+        BFL_API_URL,
+        data=payload,
+        headers={
+            "x-key": key,
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(submit_request, timeout=30) as response:
+            submitted = json.loads(response.read())
+    except urllib.error.HTTPError as error:
+        detail = error.read(4096).decode("utf-8", "replace")
+        raise RequestError(f"BFL returned HTTP {error.code}: {detail}", 502)
+    except (urllib.error.URLError, TimeoutError) as error:
+        raise RequestError(f"BFL submission failed: {error}", 504)
+
+    task_id = submitted.get("id")
+    polling_url = submitted.get("polling_url")
+    if not polling_url:
+        raise RequestError(f"BFL response missing polling_url: {submitted}", 502)
+
+    deadline = time.monotonic() + 180.0
+    sample_url = None
+    while time.monotonic() < deadline:
+        time.sleep(1.0)
+        poll_request = urllib.request.Request(
+            polling_url,
+            headers={"x-key": key, "Accept": "application/json"},
+            method="GET",
+        )
+        try:
+            with urllib.request.urlopen(poll_request, timeout=30) as response:
+                polled = json.loads(response.read())
+        except urllib.error.HTTPError as error:
+            detail = error.read(4096).decode("utf-8", "replace")
+            raise RequestError(f"BFL poll returned HTTP {error.code}: {detail}", 502)
+        except (urllib.error.URLError, TimeoutError) as error:
+            raise RequestError(f"BFL poll failed: {error}", 504)
+
+        status = polled.get("status")
+        if status == "Ready":
+            sample_url = (polled.get("result") or {}).get("sample")
+            break
+        if status in ("Error", "Failed", "Content Moderated", "Request Moderated"):
+            raise RequestError(f"BFL edit failed ({status}): {polled}", 502)
+
+    if not sample_url:
+        raise RequestError("BFL edit timed out or returned no sample URL", 504)
+
+    try:
+        with urllib.request.urlopen(sample_url, timeout=60) as response:
+            output = response.read()
+    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError) as error:
+        raise RequestError(f"Failed to download BFL result image: {error}", 502)
+
+    return output, {"provider": "bfl", "model": BFL_MODEL, "request_id": task_id, "usage": None}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -177,12 +257,14 @@ class Handler(BaseHTTPRequestHandler):
             if jpeg_size(image) != (2048, 1024):
                 raise RequestError("image must be exactly 2048x1024 JPEG")
             if os.getenv("SPHERE_AI_MOCK", "0") == "1":
-                output, details = image, {"request_id": "mock", "usage": None}
+                output, details = image, {"provider": "mock", "model": "mock", "request_id": "mock", "usage": None}
+            elif PROVIDER == "bfl":
+                output, details = bfl_edit(image)
             else:
                 output, details = openai_edit(image)
             if jpeg_size(output) != (2048, 1024):
-                raise RequestError("OpenAI output failed 2048x1024 validation", 502)
-            self.send_json(200, {"image_base64": base64.b64encode(output).decode("ascii"), "metadata": {"model": MODEL, **details}})
+                raise RequestError("AI output failed 2048x1024 validation", 502)
+            self.send_json(200, {"image_base64": base64.b64encode(output).decode("ascii"), "metadata": {"prompt": PROMPT, **details}})
         except RequestError as error:
             self.send_json(error.status, {"error": str(error)})
         except Exception as error:
@@ -192,9 +274,12 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     host = os.getenv("SPHERE_AI_HOST", "0.0.0.0")
     port = int(os.getenv("SPHERE_AI_PORT", "8787"))
-    if os.getenv("SPHERE_AI_MOCK", "0") != "1" and not os.getenv("OPENAI_API_KEY"):
-        print("warning: OPENAI_API_KEY is not set; requests will return 503", file=sys.stderr)
-    print(f"Sphere360 AI backend listening on http://{host}:{port}")
+    if os.getenv("SPHERE_AI_MOCK", "0") != "1":
+        if PROVIDER == "bfl" and not os.getenv("BFL_API_KEY"):
+            print("warning: BFL_API_KEY is not set; requests will return 503", file=sys.stderr)
+        elif PROVIDER != "bfl" and not os.getenv("OPENAI_API_KEY"):
+            print("warning: OPENAI_API_KEY is not set; requests will return 503", file=sys.stderr)
+    print(f"Sphere360 AI backend listening on http://{host}:{port} (provider={PROVIDER})")
     ThreadingHTTPServer((host, port), Handler).serve_forever()
 
 
