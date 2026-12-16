@@ -15,6 +15,7 @@ A new Flutter plugin project.
   s.source           = { :path => '.' }
   s.source_files = 'sphere_360/Sources/sphere_360/**/*'
   s.dependency 'Flutter'
+  s.frameworks = 'AVFoundation', 'CoreMedia', 'CoreMotion', 'ImageIO', 'UIKit'
   s.platform = :ios, '15.0'
 
   # Flutter.framework does not contain a i386 slice.

@@ -4,6 +4,8 @@
 <dict>
 	<key>NSCameraUsageDescription</key>
 	<string>O aplicativo utiliza a câmera para capturar imagens esféricas 360°.</string>
+	<key>NSMotionUsageDescription</key>
+	<string>O aplicativo utiliza os sensores de movimento para alinhar a captura esférica 360°.</string>
 	<key>CADisableMinimumFrameDurationOnPhone</key>
 	<true/>
 	<key>CFBundleDevelopmentRegion</key>
