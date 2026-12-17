@@ -1,8 +1,10 @@
 import 'dart:io';
+import 'dart:ui';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:sphere_360/sphere_360.dart';
+import 'package:talker_bloc_logger/talker_bloc_logger.dart';
 
 import 'features/gallery/bloc/session_gallery_cubit.dart';
 import 'features/gallery/bloc/session_gallery_state.dart';
@@ -15,7 +17,28 @@ const _sphereAiBackendUrl = String.fromEnvironment(
   defaultValue: 'http://192.168.88.112:8787/v1/panorama-enhancements',
 );
 
-void main() => runApp(const Sphere360Demo());
+void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+
+  final talker = SphereLogger.talker;
+  Bloc.observer = TalkerBlocObserver(
+    talker: talker,
+    settings: const TalkerBlocLoggerSettings(
+      printEventFullData: false,
+      printStateFullData: false,
+    ),
+  );
+
+  FlutterError.onError = (details) {
+    talker.handle(details.exception, details.stack, 'FlutterError');
+  };
+  PlatformDispatcher.instance.onError = (error, stack) {
+    talker.handle(error, stack, 'Uncaught PlatformError');
+    return true;
+  };
+
+  runApp(const Sphere360Demo());
+}
 
 class Sphere360Demo extends StatelessWidget {
   const Sphere360Demo({super.key});
@@ -32,6 +55,7 @@ class Sphere360Demo extends StatelessWidget {
         ),
         child: MaterialApp(
           debugShowCheckedModeBanner: false,
+          navigatorObservers: [TalkerRouteObserver(SphereLogger.talker)],
           theme: ThemeData(
             useMaterial3: true,
             colorScheme: ColorScheme.fromSeed(
@@ -224,6 +248,15 @@ class _DemoHomeScreenState extends State<DemoHomeScreen> {
       ),
       actions: [
         IconButton(
+          tooltip: 'Logs (Talker)',
+          onPressed: () => Navigator.of(context).push(
+            MaterialPageRoute<void>(
+              builder: (_) => TalkerScreen(talker: SphereLogger.talker),
+            ),
+          ),
+          icon: const Icon(Icons.terminal_rounded),
+        ),
+        IconButton(
           tooltip: 'Atualizar capturas',
           onPressed: () => _sessionsCubit.load(refreshing: true),
           icon: const Icon(Icons.refresh_rounded),
@@ -349,7 +382,7 @@ class _DemoHomeScreenState extends State<DemoHomeScreen> {
                 clipBehavior: Clip.antiAlias,
                 child: InkWell(
                   onTap: () async {
-                    final changed = await Navigator.of(context).push<bool>(
+                    await Navigator.of(context).push<bool>(
                       MaterialPageRoute<bool>(
                         builder: (_) => BlocProvider(
                           create: (context) => SessionGalleryCubit(
@@ -363,7 +396,7 @@ class _DemoHomeScreenState extends State<DemoHomeScreen> {
                         ),
                       ),
                     );
-                    if (changed == true) {
+                    if (mounted) {
                       await _sessionsCubit.load(refreshing: true);
                     }
                   },
@@ -378,6 +411,9 @@ class _DemoHomeScreenState extends State<DemoHomeScreen> {
                             if (session.panoramaPath != null)
                               Image.file(
                                 File(session.panoramaPath!),
+                                key: ValueKey(
+                                  '${session.panoramaPath!}#${state.imageRevision}',
+                                ),
                                 fit: BoxFit.cover,
                                 errorBuilder: (_, _, _) =>
                                     _sessionPlaceholder(),

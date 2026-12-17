@@ -24,6 +24,7 @@ class SphereGalleryRepositoryImpl implements SphereGalleryRepository {
   @override
   Future<SpherePanoramaResult> generatePanorama(String sessionId) async {
     final directory = await _sessionStore.sessionDirectoryPath(sessionId);
+    await _sessionStore.deleteGeneratedPanoramas(sessionId);
     return _panoramaService.generate(sessionDirectory: directory);
   }
 

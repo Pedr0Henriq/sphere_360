@@ -317,5 +317,28 @@ internal class SpherePoseRefiner(
         }
     }
 
-    private fun oriented(file: File): Bitmap { val source=BitmapFactory.decodeFile(file.path) ?: error("decode failed: ${file.path}"); val exif=ExifInterface(file.path); val m=Matrix(); when(exif.getAttributeInt(ExifInterface.TAG_ORIENTATION,ExifInterface.ORIENTATION_NORMAL)){ExifInterface.ORIENTATION_ROTATE_90->m.postRotate(90f);ExifInterface.ORIENTATION_ROTATE_180->m.postRotate(180f);ExifInterface.ORIENTATION_ROTATE_270->m.postRotate(270f)}; if(m.isIdentity)return source; val out=Bitmap.createBitmap(source,0,0,source.width,source.height,m,true); if(out!==source)source.recycle(); return out }
+    private fun oriented(file: File): Bitmap {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.path, bounds)
+        val longEdge = max(bounds.outWidth, bounds.outHeight)
+        var sampleSize = 1
+        while (longEdge / (sampleSize * 2) >= SphereReferencePanoramaGenerator.MAX_DECODE_LONG_EDGE) {
+            sampleSize *= 2
+        }
+        val source = BitmapFactory.decodeFile(
+            file.path,
+            BitmapFactory.Options().apply { inSampleSize = sampleSize },
+        ) ?: error("decode failed: ${file.path}")
+        val exif = ExifInterface(file.path)
+        val m = Matrix()
+        when (exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> m.postRotate(90f)
+            ExifInterface.ORIENTATION_ROTATE_180 -> m.postRotate(180f)
+            ExifInterface.ORIENTATION_ROTATE_270 -> m.postRotate(270f)
+        }
+        if (m.isIdentity) return source
+        val out = Bitmap.createBitmap(source, 0, 0, source.width, source.height, m, true)
+        if (out !== source) source.recycle()
+        return out
+    }
 }

@@ -262,4 +262,18 @@ void main() {
       true,
     );
   });
+
+  test('croppedToAspect reduz FOV horizontal quando sensor 4:3 captura em 9:16', () {
+    const sensor43Portrait = CameraGeometry(
+      horizontalFovDegrees: 52.0,
+      verticalFovDegrees: 65.0,
+    );
+    final cropped169 = sensor43Portrait.croppedToAspect(9 / 16);
+
+    expect(cropped169.verticalFovDegrees, closeTo(65.0, 1e-6));
+    expect(cropped169.horizontalFovDegrees, closeTo(39.43, 0.2));
+    // Mesmo aspect ratio preserva o FOV original.
+    final unchanged = sensor43Portrait.croppedToAspect(3 / 4);
+    expect(unchanged.horizontalFovDegrees, closeTo(52.0, 1.0));
+  });
 }

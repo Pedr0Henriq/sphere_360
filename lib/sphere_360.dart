@@ -1,5 +1,6 @@
 library;
 
+export 'src/logging/sphere_logger.dart';
 export 'src/capture/models/sphere_capture_session.dart';
 export 'src/capture/models/sphere_stored_session.dart';
 export 'src/capture/services/sphere_session_store.dart';

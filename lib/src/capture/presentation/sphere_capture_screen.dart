@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'dart:async';
+import 'dart:isolate';
 import 'dart:ui' as ui;
 
 import '../../camera/backends/camera2_backend.dart';
@@ -27,7 +28,132 @@ import '../models/sphere_capture_session.dart';
 import '../services/sphere_session_store.dart';
 import '../services/sphere_panorama_service.dart';
 import '../../camera/models/sphere_camera_option.dart';
+import '../planning/camera_geometry.dart';
 import '../planning/spherical_capture_planner.dart';
+import '../../logging/sphere_logger.dart';
+
+class _ComputedCaptureTarget {
+  final String id;
+  final double heading;
+  final double elevation;
+  final String? sourcePlanId;
+
+  const _ComputedCaptureTarget({
+    required this.id,
+    required this.heading,
+    required this.elevation,
+    this.sourcePlanId,
+  });
+}
+
+class _ComputedCapturePlan {
+  final String planId;
+  final bool useGuided16;
+  final double initialHeading;
+  final List<_ComputedCaptureTarget> targets;
+  final double? nominalCoveragePercent;
+  final double? robustCoveragePercent;
+
+  const _ComputedCapturePlan({
+    required this.planId,
+    required this.useGuided16,
+    required this.initialHeading,
+    this.targets = const [],
+    this.nominalCoveragePercent,
+    this.robustCoveragePercent,
+  });
+}
+
+_ComputedCapturePlan? _computeCapturePlanInIsolate({
+  required double horizontalFov,
+  required double verticalFov,
+  required double angularToleranceDegrees,
+  required double initialHeading,
+  required bool useGuided16,
+}) {
+  if (!useGuided16) {
+    return _ComputedCapturePlan(
+      planId: 'structured16',
+      useGuided16: false,
+      initialHeading: initialHeading,
+    );
+  }
+
+  final fixedPlan = SphericalCapturePlanner(
+    SphericalCapturePlannerConfig(
+      horizontalFovDegrees: horizontalFov,
+      verticalFovDegrees: verticalFov,
+      angularToleranceDegrees: angularToleranceDegrees,
+      rollUncertaintyDegrees: 0,
+      sampleCount: 1024,
+      minimumCoveragePercent: 99.5,
+      minimumRobustCoveragePercent: 98,
+    ),
+  ).guided16(initialHeading: initialHeading);
+
+  if (fixedPlan.valid) {
+    return _ComputedCapturePlan(
+      planId: 'guided16',
+      useGuided16: true,
+      initialHeading: initialHeading,
+    );
+  }
+
+  // Procura a menor distribuição em anéis validada para o FOV medido,
+  // com cobertura robusta e fallback para lentes mais estreitas.
+  var adaptivePlan = SphericalCapturePlanner(
+    SphericalCapturePlannerConfig(
+      horizontalFovDegrees: horizontalFov,
+      verticalFovDegrees: verticalFov,
+      targetOverlap: 0.20,
+      angularToleranceDegrees: angularToleranceDegrees,
+      rollUncertaintyDegrees: 0,
+      sampleCount: 1024,
+      minimumCoveragePercent: 99.5,
+      minimumRobustCoveragePercent: 98,
+      minimumPairOverlap: 0.15,
+      maximumPhotographs: 48,
+      maximumCandidates: 480,
+    ),
+  ).findBest(initialHeading: initialHeading);
+
+  adaptivePlan ??= SphericalCapturePlanner(
+    SphericalCapturePlannerConfig(
+      horizontalFovDegrees: horizontalFov,
+      verticalFovDegrees: verticalFov,
+      targetOverlap: 0.12,
+      angularToleranceDegrees: angularToleranceDegrees,
+      rollUncertaintyDegrees: 0,
+      sampleCount: 1024,
+      minimumCoveragePercent: 98.5,
+      minimumRobustCoveragePercent: 95,
+      minimumPairOverlap: 0.08,
+      maximumPhotographs: 48,
+      maximumCandidates: 480,
+    ),
+  ).findBest(initialHeading: initialHeading);
+
+  if (adaptivePlan == null) {
+    return null;
+  }
+
+  return _ComputedCapturePlan(
+    planId: adaptivePlan.id,
+    useGuided16: false,
+    initialHeading: initialHeading,
+    targets: [
+      for (final target in adaptivePlan.targets)
+        _ComputedCaptureTarget(
+          id: target.id,
+          heading: target.heading,
+          elevation: target.elevation,
+          sourcePlanId: adaptivePlan.id,
+        ),
+    ],
+    nominalCoveragePercent: adaptivePlan.nominal.coveragePercent,
+    robustCoveragePercent: adaptivePlan.robust.coveragePercent,
+  );
+}
 
 class SphereCaptureScreen extends StatefulWidget {
   final ValueChanged<SphereCaptureSession> onCompleted;
@@ -117,9 +243,12 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
         _cameraOptics = optics;
       });
     } catch (error, stackTrace) {
-      debugPrint('[Sphere360] Erro ao consultar câmera: $error');
-
-      debugPrintStack(stackTrace: stackTrace);
+      SphereLogger.error(
+        'Erro ao consultar câmera',
+        error: error,
+        stackTrace: stackTrace,
+        tag: 'Camera',
+      );
     }
   }
 
@@ -170,12 +299,17 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
         _nextAllowedCaptureAtNanos = 0;
       });
 
-      debugPrint(
-        '[Sphere360] Captura removida. '
-        'Alvo restaurado: ${frame.targetId}',
+      SphereLogger.info(
+        'Captura removida. Alvo restaurado: ${frame.targetId}',
+        tag: 'Capture',
       );
-    } catch (error) {
-      debugPrint('[Sphere360] Erro ao desfazer captura: $error');
+    } catch (error, stackTrace) {
+      SphereLogger.error(
+        'Erro ao desfazer captura',
+        error: error,
+        stackTrace: stackTrace,
+        tag: 'Capture',
+      );
 
       if (!mounted) return;
 
@@ -242,18 +376,81 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
         // guided16 usa um canvas preto. A câmera continua inicializada para
         // capturar, mas a prévia ao vivo não é renderizada.
         final imageRect = Offset.zero & ui.Size(width, height);
+        final direction = orientation == null
+            ? null
+            : SphereCameraDirection.fromOrientation(orientation);
         final readiness = _captureReadiness;
         final targetReady = readiness == SphereCaptureReadiness.ready;
         final targetAligned =
             match != null &&
             match.errorDegrees <=
                 widget.stabilityConfig.angularToleranceDegrees;
+        final reticleColor = targetReady
+            ? const Color(0xFF34D399)
+            : targetAligned
+            ? const Color(0xFFFBBF24)
+            : Colors.white.withValues(alpha: 0.88);
+        final bool rollNeedsFix =
+            match != null &&
+            match.errorDegrees <=
+                widget.stabilityConfig.angularToleranceDegrees &&
+            match.rollErrorDegrees != null &&
+            match.target.rollToleranceDegrees != null &&
+            match.rollErrorDegrees! > match.target.rollToleranceDegrees!;
+        final bool activeVisible =
+            match != null &&
+            projections.any((item) => item.target.id == match!.target.id);
+
+        final (IconData guideIcon, String guideMessage, Color pillBorder) =
+            targetReady
+            ? (
+                Icons.check_circle_rounded,
+                'Alinhado! Capturando…',
+                const Color(0xFF34D399),
+              )
+            : readiness == SphereCaptureReadiness.moving
+            ? (
+                Icons.vibration_rounded,
+                'Mantenha o celular firme',
+                const Color(0xFFFBBF24),
+              )
+            : readiness == SphereCaptureReadiness.stabilizing
+            ? (
+                Icons.gps_fixed_rounded,
+                'Estabilizando…',
+                const Color(0xFFFBBF24),
+              )
+            : rollNeedsFix
+            ? (
+                Icons.screen_rotation_rounded,
+                'Nivele o celular',
+                const Color(0xFFFBBF24),
+              )
+            : !activeVisible
+            ? (
+                Icons.explore_rounded,
+                'Gire até encontrar o alvo',
+                Colors.white.withValues(alpha: 0.18),
+              )
+            : (
+                Icons.adjust_rounded,
+                'Centralize o círculo na mira',
+                Colors.white.withValues(alpha: 0.22),
+              );
+
+        double? headingDelta;
+        double? elevationDelta;
+        if (match != null && direction != null && !targetAligned) {
+          headingDelta =
+              (match.target.heading - direction.heading + 540) % 360 - 180;
+          elevationDelta = match.target.elevation - direction.elevation;
+        }
 
         return Stack(
           fit: StackFit.expand,
           clipBehavior: Clip.hardEdge,
           children: [
-            const ColoredBox(color: Colors.black),
+            const ColoredBox(color: Color(0xFF050E14)),
 
             if (_frames.isNotEmpty)
               Positioned.fill(
@@ -265,101 +462,253 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
                 ),
               ),
 
+            if (guide == null && !_isPlanningCapture)
+              Center(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 32),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        width: 84,
+                        height: 84,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: const Color(0xFF0E2530),
+                          border: Border.all(
+                            color: const Color(0xFF7DE2D1).withValues(
+                              alpha: 0.35,
+                            ),
+                            width: 1.5,
+                          ),
+                        ),
+                        child: const Icon(
+                          Icons.threesixty_rounded,
+                          size: 42,
+                          color: Color(0xFF7DE2D1),
+                        ),
+                      ),
+                      const SizedBox(height: 20),
+                      const Text(
+                        'Pronto para captura 360°',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 20,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: -0.2,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        'Mantenha o celular na vertical, perto do corpo, e gire no mesmo eixo seguindo os alvos.',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: Colors.white.withValues(alpha: 0.68),
+                          fontSize: 14,
+                          height: 1.4,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+
             if (guide != null) ...[
-              // Mira fixa no centro da câmera.
+              // Mira circular animada no centro da tela.
               Positioned(
-                left: imageRect.center.dx - 21,
-                top: imageRect.center.dy - 21,
-                child: const IgnorePointer(
-                  child: Icon(
-                    Icons.add,
-                    size: 42,
-                    color: Colors.white,
-                    shadows: [Shadow(color: Colors.black87, blurRadius: 8)],
+                left: imageRect.center.dx - 28,
+                top: imageRect.center.dy - 28,
+                child: IgnorePointer(
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 160),
+                    curve: Curves.easeOut,
+                    width: 56,
+                    height: 56,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      border: Border.all(
+                        color: reticleColor,
+                        width: targetReady ? 3.2 : (targetAligned ? 2.6 : 2),
+                      ),
+                      boxShadow: [
+                        if (targetReady || targetAligned)
+                          BoxShadow(
+                            color: reticleColor.withValues(alpha: 0.45),
+                            blurRadius: 16,
+                            spreadRadius: 1,
+                          )
+                        else
+                          const BoxShadow(
+                            color: Colors.black54,
+                            blurRadius: 8,
+                          ),
+                      ],
+                    ),
+                    alignment: Alignment.center,
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 160),
+                      width: targetReady ? 10 : 6,
+                      height: targetReady ? 10 : 6,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: reticleColor,
+                      ),
+                    ),
                   ),
                 ),
               ),
 
               for (final item in projections)
-                Positioned(
-                  left:
-                      imageRect.left +
-                      (item.projection.x + 1) * imageRect.width / 2 -
-                      16,
-                  top:
-                      imageRect.top +
-                      (item.projection.y + 1) * imageRect.height / 2 -
-                      16,
-                  child: IgnorePointer(
-                    child: Container(
-                      width: 32,
-                      height: 32,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: item.target.id == match?.target.id
-                            ? targetAligned
-                                  ? Colors.green
-                                  : Colors.amber
-                            : Colors.white,
-                      ),
-                      alignment: Alignment.center,
-                      child: Text(
-                        '${guide.targets.indexOf(item.target) + 1}',
-                        style: const TextStyle(
-                          color: Colors.black87,
-                          fontSize: 12,
-                          fontWeight: FontWeight.w800,
+                Builder(
+                  builder: (context) {
+                    final isActive = item.target.id == match?.target.id;
+                    final diameter = isActive ? 36.0 : 28.0;
+                    final radius = diameter / 2;
+                    final fillColor = isActive
+                        ? (targetAligned
+                              ? const Color(0xFF34D399)
+                              : const Color(0xFFFBBF24))
+                        : const Color(0xFF102430).withValues(alpha: 0.85);
+                    final textColor = isActive
+                        ? const Color(0xFF07151D)
+                        : Colors.white;
+                    return Positioned(
+                      left:
+                          imageRect.left +
+                          (item.projection.x + 1) * imageRect.width / 2 -
+                          radius,
+                      top:
+                          imageRect.top +
+                          (item.projection.y + 1) * imageRect.height / 2 -
+                          radius,
+                      child: IgnorePointer(
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 160),
+                          width: diameter,
+                          height: diameter,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: fillColor,
+                            border: Border.all(
+                              color: isActive
+                                  ? Colors.white
+                                  : Colors.white.withValues(alpha: 0.55),
+                              width: isActive ? 2.2 : 1.3,
+                            ),
+                            boxShadow: [
+                              BoxShadow(
+                                color: isActive
+                                    ? fillColor.withValues(alpha: 0.45)
+                                    : Colors.black54,
+                                blurRadius: isActive ? 12 : 6,
+                              ),
+                            ],
+                          ),
+                          alignment: Alignment.center,
+                          child: Text(
+                            '${guide.targets.indexOf(item.target) + 1}',
+                            style: TextStyle(
+                              color: textColor,
+                              fontSize: isActive ? 13 : 11,
+                              fontWeight: FontWeight.w800,
+                              fontFeatures: const [
+                                FontFeature.tabularFigures(),
+                              ],
+                            ),
+                          ),
                         ),
                       ),
-                    ),
-                  ),
+                    );
+                  },
                 ),
 
               if (match != null)
                 Positioned(
-                  top: 16,
+                  top: 14,
                   left: 16,
                   right: 16,
                   child: IgnorePointer(
-                    child: Center(
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 16,
-                          vertical: 10,
-                        ),
-                        decoration: BoxDecoration(
-                          color: Colors.black.withValues(alpha: 0.65),
-                          borderRadius: BorderRadius.circular(20),
-                        ),
-                        child: Text(
-                          targetReady
-                              ? 'Alinhado! Pronto para capturar'
-                              : readiness == SphereCaptureReadiness.moving
-                              ? 'Mantenha o celular estável'
-                              : readiness == SphereCaptureReadiness.stabilizing
-                              ? 'Estabilizando...'
-                              : match.errorDegrees <=
-                                        widget
-                                            .stabilityConfig
-                                            .angularToleranceDegrees &&
-                                    match.rollErrorDegrees != null &&
-                                    match.target.rollToleranceDegrees != null &&
-                                    match.rollErrorDegrees! >
-                                        match.target.rollToleranceDegrees!
-                              ? 'Corrija a inclinação'
-                              : !projections.any(
-                                  (item) => item.target.id == match!.target.id,
-                                )
-                              ? 'Gire até encontrar o alvo'
-                              : 'Alinhe o círculo com a mira',
-                          style: TextStyle(
-                            color: targetReady
-                                ? Colors.greenAccent
-                                : Colors.white,
-                            fontWeight: FontWeight.w600,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        AnimatedContainer(
+                          duration: const Duration(milliseconds: 180),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 9,
+                          ),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF0B1C26).withValues(
+                              alpha: 0.88,
+                            ),
+                            borderRadius: BorderRadius.circular(24),
+                            border: Border.all(color: pillBorder, width: 1.2),
+                            boxShadow: const [
+                              BoxShadow(
+                                color: Colors.black38,
+                                blurRadius: 12,
+                                offset: Offset(0, 4),
+                              ),
+                            ],
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                guideIcon,
+                                size: 18,
+                                color: targetReady
+                                    ? const Color(0xFF34D399)
+                                    : (targetAligned || rollNeedsFix)
+                                    ? const Color(0xFFFBBF24)
+                                    : const Color(0xFF7DE2D1),
+                              ),
+                              const SizedBox(width: 8),
+                              Flexible(
+                                child: Text(
+                                  guideMessage,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: targetReady
+                                        ? const Color(0xFF34D399)
+                                        : Colors.white,
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
                         ),
-                      ),
+                        if (headingDelta != null && elevationDelta != null) ...[
+                          const SizedBox(height: 6),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 4,
+                            ),
+                            decoration: BoxDecoration(
+                              color: Colors.black.withValues(alpha: 0.58),
+                              borderRadius: BorderRadius.circular(14),
+                            ),
+                            child: Text(
+                              '${headingDelta >= 0 ? '→' : '←'} '
+                              '${headingDelta.abs().toStringAsFixed(0)}°   '
+                              '${elevationDelta >= 0 ? '↑' : '↓'} '
+                              '${elevationDelta.abs().toStringAsFixed(0)}°',
+                              style: TextStyle(
+                                color: Colors.white.withValues(alpha: 0.82),
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures(),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
                     ),
                   ),
                 ),
@@ -521,24 +870,20 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
     final now = DateTime.now();
     if (now.difference(_lastCaptureBlockLog).inMilliseconds < 500) return;
     _lastCaptureBlockLog = now;
-    debugPrint('[Sphere360] Captura aguardando: $reason');
+    SphereLogger.debug('Captura aguardando: $reason', tag: 'Capture');
   }
 
   Future<void> _startGuidedCapture() async {
     if (_isPlanningCapture) return;
     setState(() => _isPlanningCapture = true);
-    // Aguarda o frame para que o indicador apareça antes do cálculo síncrono.
-    await WidgetsBinding.instance.endOfFrame;
-    if (!mounted) return;
-
     try {
-      _prepareGuidedCapture();
+      await _prepareGuidedCapture();
     } finally {
       if (mounted) setState(() => _isPlanningCapture = false);
     }
   }
 
-  void _prepareGuidedCapture() {
+  Future<void> _prepareGuidedCapture() async {
     final orientation = _orientation;
     final optics = _cameraOptics;
 
@@ -571,110 +916,108 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
     final sensorQuarterTurns =
         ((optics.sensorOrientationDeg ?? 0) / 90).round() % 4;
     final swapsFovAxes = sensorQuarterTurns.isOdd;
-    final horizontalFov = swapsFovAxes
+    final rawHorizontalFov = swapsFovAxes
         ? optics.estimatedVerticalFovDeg!
         : optics.estimatedHorizontalFovDeg!;
-    final verticalFov = swapsFovAxes
+    final rawVerticalFov = swapsFovAxes
         ? optics.estimatedHorizontalFovDeg!
         : optics.estimatedVerticalFovDeg!;
+    var effectiveGeometry = CameraGeometry(
+      horizontalFovDegrees: rawHorizontalFov,
+      verticalFovDegrees: rawVerticalFov,
+    );
+    final backend = _cameraBackend;
+    if (backend != null && backend.isInitialized) {
+      try {
+        final displayed = backend
+            .previewGeometry(screenQuarterTurns: 0)
+            .displayedSize;
+        if (displayed.width > 0 && displayed.height > 0) {
+          effectiveGeometry = effectiveGeometry.croppedToAspect(
+            displayed.width / displayed.height,
+          );
+        }
+      } catch (_) {
+        // Mantém o FOV do sensor caso o preview ainda não informe dimensões.
+      }
+    }
+    final horizontalFov = effectiveGeometry.horizontalFovDegrees;
+    final verticalFov = effectiveGeometry.verticalFovDegrees;
     _captureHorizontalFov = horizontalFov;
     _captureVerticalFov = verticalFov;
 
     final direction = SphereCameraDirection.fromOrientation(orientation);
-
     final useGuided16 = _configuredPlan == 'guided16';
-    late final SphereCaptureGuide guide;
-    late final String selectedPlanId;
+    final angularTolerance = widget.stabilityConfig.angularToleranceDegrees;
 
-    if (useGuided16) {
-      final fixedPlan = SphericalCapturePlanner(
-        SphericalCapturePlannerConfig(
-          horizontalFovDegrees: horizontalFov,
-          verticalFovDegrees: verticalFov,
-          angularToleranceDegrees:
-              widget.stabilityConfig.angularToleranceDegrees,
-          rollUncertaintyDegrees: 0,
-          sampleCount: 1024,
-          minimumCoveragePercent: 99.5,
-          minimumRobustCoveragePercent: 98,
-        ),
-      ).guided16(initialHeading: direction.heading);
+    final computed = await Isolate.run(
+      () => _computeCapturePlanInIsolate(
+        horizontalFov: horizontalFov,
+        verticalFov: verticalFov,
+        angularToleranceDegrees: angularTolerance,
+        initialHeading: direction.heading,
+        useGuided16: useGuided16,
+      ),
+    );
 
-      if (fixedPlan.valid) {
-        guide = SphereCaptureGuide.fromGuided16(
-          initialHeading: direction.heading,
-        );
-        selectedPlanId = 'guided16';
-      } else {
-        // Procura a menor distribuição em anéis validada para o FOV medido,
-        // com cobertura robusta e um limite superior de 28 fotos.
-        final adaptivePlan = SphericalCapturePlanner(
-          SphericalCapturePlannerConfig(
-            horizontalFovDegrees: horizontalFov,
-            verticalFovDegrees: verticalFov,
-            targetOverlap: 0.20,
-            angularToleranceDegrees:
-                widget.stabilityConfig.angularToleranceDegrees,
-            rollUncertaintyDegrees: 0,
-            sampleCount: 1024,
-            minimumCoveragePercent: 99.5,
-            minimumRobustCoveragePercent: 98,
-            minimumPairOverlap: 0.15,
-            maximumPhotographs: 28,
-            maximumCandidates: 300,
+    if (!mounted) return;
+
+    if (computed == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Não encontrei um plano completo de até 48 fotos para esta lente. '
+            'Tente usar a ultrawide.',
           ),
-        ).findBest(initialHeading: direction.heading);
+        ),
+      );
+      return;
+    }
 
-        if (adaptivePlan == null) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text(
-                'Não encontrei um plano completo de até 28 fotos para esta lente. '
-                'Tente usar a ultrawide.',
-              ),
-            ),
-          );
-          return;
-        }
+    late final SphereCaptureGuide guide;
+    final selectedPlanId = computed.planId;
 
-        guide = SphereCaptureGuide.fromTargets([
-          for (final target in adaptivePlan.targets)
-            SphereCaptureTarget(
-              id: target.id,
-              heading: target.heading,
-              elevation: target.elevation,
-              sourcePlanId: adaptivePlan.id,
-            ),
-        ]);
-        selectedPlanId = adaptivePlan.id;
+    if (computed.useGuided16) {
+      guide = SphereCaptureGuide.fromGuided16(
+        initialHeading: computed.initialHeading,
+      );
+    } else if (computed.targets.isNotEmpty) {
+      guide = SphereCaptureGuide.fromTargets([
+        for (final target in computed.targets)
+          SphereCaptureTarget(
+            id: target.id,
+            heading: target.heading,
+            elevation: target.elevation,
+            sourcePlanId: target.sourcePlanId,
+          ),
+      ]);
 
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(
-                'Plano otimizado: ${guide.targets.length} fotos, '
-                'cobertura estimada de '
-                '${adaptivePlan.nominal.coveragePercent.toStringAsFixed(1)}% '
-                '(robusta: '
-                '${adaptivePlan.robust.coveragePercent.toStringAsFixed(1)}%).',
-              ),
+      if (computed.nominalCoveragePercent != null &&
+          computed.robustCoveragePercent != null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Plano otimizado: ${guide.targets.length} fotos, '
+              'cobertura estimada de '
+              '${computed.nominalCoveragePercent!.toStringAsFixed(1)}% '
+              '(robusta: '
+              '${computed.robustCoveragePercent!.toStringAsFixed(1)}%).',
             ),
-          );
-        }
+          ),
+        );
       }
     } else {
       guide = SphereCaptureGuide.fromStructured16(
-        initialHeading: direction.heading,
+        initialHeading: computed.initialHeading,
       );
-      selectedPlanId = 'structured16';
     }
 
     if (kDebugMode) {
-      debugPrint(
-        '[Sphere360] Plano $selectedPlanId; '
-        '${guide.targets.length} fotos; FOV '
-        '${horizontalFov.toStringAsFixed(2)}° x '
+      SphereLogger.info(
+        'Plano $selectedPlanId; ${guide.targets.length} fotos; '
+        'FOV ${horizontalFov.toStringAsFixed(2)}° x '
         '${verticalFov.toStringAsFixed(2)}°',
+        tag: 'Planner',
       );
     }
 
@@ -753,154 +1096,445 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
         timestampNanos: b.timestampNanos,
       );
 
-  Widget _buildGuideStatus() {
+  Widget _buildLoadingOverlay({
+    required String title,
+    required String subtitle,
+  }) {
+    return Positioned.fill(
+      child: BackdropFilter(
+        filter: ui.ImageFilter.blur(sigmaX: 8, sigmaY: 8),
+        child: ColoredBox(
+          color: const Color(0xFF050E14).withValues(alpha: 0.72),
+          child: Center(
+            child: Container(
+              margin: const EdgeInsets.symmetric(horizontal: 32),
+              padding: const EdgeInsets.fromLTRB(24, 26, 24, 24),
+              decoration: BoxDecoration(
+                color: const Color(0xFF102430),
+                borderRadius: BorderRadius.circular(24),
+                border: Border.all(
+                  color: const Color(0xFF7DE2D1).withValues(alpha: 0.28),
+                ),
+                boxShadow: const [
+                  BoxShadow(
+                    color: Colors.black54,
+                    blurRadius: 24,
+                    offset: Offset(0, 12),
+                  ),
+                ],
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const SizedBox(
+                    width: 40,
+                    height: 40,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 3.2,
+                      color: Color(0xFF7DE2D1),
+                    ),
+                  ),
+                  const SizedBox(height: 18),
+                  Text(
+                    title,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 17,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    subtitle,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: Colors.white.withValues(alpha: 0.72),
+                      fontSize: 13.5,
+                      height: 1.4,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildBottomDock() {
     final guide = _guide;
     final orientation = _orientation;
+    final allCaptured =
+        guide != null && guide.capturedCount >= guide.totalCount;
+    final progress = guide != null && guide.totalCount > 0
+        ? (guide.capturedCount / guide.totalCount).clamp(0.0, 1.0)
+        : 0.0;
 
-    if (guide == null) {
-      if (_isPlanningCapture) {
-        return const Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            SizedBox(
-              width: 28,
-              height: 28,
-              child: CircularProgressIndicator(
-                strokeWidth: 3,
-                color: Colors.amber,
-              ),
-            ),
-            SizedBox(height: 10),
-            Text(
-              'Calculando o campo de visão e os alvos…',
-              textAlign: TextAlign.center,
-              style: TextStyle(color: Colors.white),
-            ),
-          ],
-        );
-      }
-      return OutlinedButton.icon(
-        onPressed: orientation == null || _isPlanningCapture
-            ? null
-            : _startGuidedCapture,
-        icon: const Icon(Icons.explore),
-        label: const Text('Iniciar captura guiada'),
-      );
-    }
-
-    if (orientation == null) {
-      return const Text(
-        'Aguardando orientação...',
-        style: TextStyle(color: Colors.white),
-      );
-    }
-
-    final direction = SphereCameraDirection.fromOrientation(orientation);
-
-    final match = _getCurrentTargetMatch(direction, orientation: orientation);
-
-    if (match == null) {
-      return const Text(
-        'Todos os alvos capturados!',
-        style: TextStyle(color: Colors.greenAccent),
-      );
-    }
-
-    final aligned = _captureReadiness != SphereCaptureReadiness.misaligned;
-    final instruction = _isCapturing
-        ? 'Capturando'
-        : switch (_captureReadiness) {
-            SphereCaptureReadiness.misaligned => 'Aponte para o alvo',
-            SphereCaptureReadiness.moving => 'Mantenha o celular estável',
-            SphereCaptureReadiness.stabilizing => 'Estabilizando...',
-            SphereCaptureReadiness.ready => 'Pronto — capturando',
-          };
-
-    final headingDelta =
-        (match.target.heading - direction.heading + 540) % 360 - 180;
-
-    final elevationDelta = match.target.elevation - direction.elevation;
-
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Text(
-          'Alvos: ${guide.capturedCount}/${guide.totalCount}',
-          style: const TextStyle(color: Colors.white),
+    return Container(
+      decoration: BoxDecoration(
+        color: const Color(0xFF0E212B),
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+        border: Border(
+          top: BorderSide(color: Colors.white.withValues(alpha: 0.08)),
         ),
+      ),
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(18, 12, 18, 14),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (_orientationError != null) ...[
+                Container(
+                  width: double.infinity,
+                  margin: const EdgeInsets.only(bottom: 10),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 8,
+                  ),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF471A21),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: const Color(0xFFFF9B9B).withValues(alpha: 0.4),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(
+                        Icons.sensors_off_rounded,
+                        color: Color(0xFFFF9B9B),
+                        size: 18,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Sensor indisponível: $_orientationError',
+                          style: const TextStyle(
+                            color: Color(0xFFFFD1D1),
+                            fontSize: 12.5,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
 
-        const SizedBox(height: 8),
+              if (guide == null) ...[
+                SizedBox(
+                  width: double.infinity,
+                  height: 54,
+                  child: FilledButton.icon(
+                    onPressed: orientation == null || _isPlanningCapture
+                        ? null
+                        : _startGuidedCapture,
+                    icon: const Icon(Icons.explore_rounded, size: 22),
+                    label: Text(
+                      orientation == null
+                          ? 'Calibrando sensores…'
+                          : 'Iniciar captura 360°',
+                      style: const TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: const Color(0xFF087E8B),
+                      foregroundColor: Colors.white,
+                      disabledBackgroundColor: const Color(0xFF1B3A47),
+                      disabledForegroundColor: Colors.white54,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(16),
+                      ),
+                    ),
+                  ),
+                ),
+                if (_orientationError != null) ...[
+                  const SizedBox(height: 10),
+                  SizedBox(
+                    width: double.infinity,
+                    height: 46,
+                    child: OutlinedButton.icon(
+                      onPressed: _isCapturing ? null : () => _capturePhoto(),
+                      icon: const Icon(Icons.camera_alt_rounded, size: 19),
+                      label: const Text('Capturar foto manualmente'),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: Colors.white,
+                        side: BorderSide(
+                          color: Colors.white.withValues(alpha: 0.2),
+                        ),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ] else ...[
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(4),
+                  child: LinearProgressIndicator(
+                    value: progress,
+                    minHeight: 5,
+                    backgroundColor: const Color(0xFF1C3644),
+                    valueColor: AlwaysStoppedAnimation<Color>(
+                      allCaptured
+                          ? const Color(0xFF34D399)
+                          : const Color(0xFF7DE2D1),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 14),
+                Row(
+                  children: [
+                    // Botão compacto de refazer última foto
+                    SizedBox(
+                      height: 48,
+                      child: OutlinedButton.icon(
+                        onPressed:
+                            _frames.isEmpty || _isCapturing || _isReverting
+                            ? null
+                            : _undoLastCapture,
+                        icon: const Icon(Icons.undo_rounded, size: 19),
+                        label: const Text('Refazer'),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: Colors.white,
+                          disabledForegroundColor: Colors.white30,
+                          side: BorderSide(
+                            color: Colors.white.withValues(alpha: 0.18),
+                          ),
+                          padding: const EdgeInsets.symmetric(horizontal: 14),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
 
-        Text(
-          'Direção: ${direction.heading.toStringAsFixed(0)}° | '
-          'Elevação: ${direction.elevation.toStringAsFixed(0)}°',
-          style: const TextStyle(color: Colors.white70),
-        ),
+                    // Centro: indicador de captura automática ou botão concluir
+                    Expanded(
+                      child: allCaptured
+                          ? SizedBox(
+                              height: 48,
+                              child: FilledButton.icon(
+                                onPressed:
+                                    _isCapturing ||
+                                        _isReverting ||
+                                        _isFinishing
+                                    ? null
+                                    : _completeCapture,
+                                icon: const Icon(
+                                  Icons.check_circle_rounded,
+                                  size: 20,
+                                ),
+                                label: const Text(
+                                  'Concluir',
+                                  style: TextStyle(fontWeight: FontWeight.w700),
+                                ),
+                                style: FilledButton.styleFrom(
+                                  backgroundColor: const Color(0xFF34D399),
+                                  foregroundColor: const Color(0xFF07151D),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(14),
+                                  ),
+                                ),
+                              ),
+                            )
+                          : _orientationError != null
+                          ? SizedBox(
+                              height: 48,
+                              child: FilledButton.icon(
+                                onPressed: _isCapturing
+                                    ? null
+                                    : () => _capturePhoto(),
+                                icon: const Icon(Icons.camera_alt_rounded),
+                                label: const Text('Capturar'),
+                                style: FilledButton.styleFrom(
+                                  backgroundColor: const Color(0xFF087E8B),
+                                  foregroundColor: Colors.white,
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(14),
+                                  ),
+                                ),
+                              ),
+                            )
+                          : Container(
+                              height: 48,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                              ),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFF142E3B),
+                                borderRadius: BorderRadius.circular(14),
+                                border: Border.all(
+                                  color: _isCapturing
+                                      ? const Color(0xFF7DE2D1)
+                                      : Colors.white.withValues(alpha: 0.08),
+                                ),
+                              ),
+                              child: Row(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  if (_isCapturing) ...[
+                                    const SizedBox(
+                                      width: 16,
+                                      height: 16,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2.2,
+                                        color: Color(0xFF7DE2D1),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    const Text(
+                                      'Capturando…',
+                                      style: TextStyle(
+                                        color: Color(0xFF7DE2D1),
+                                        fontWeight: FontWeight.w600,
+                                        fontSize: 13.5,
+                                      ),
+                                    ),
+                                  ] else ...[
+                                    Icon(
+                                      Icons.auto_awesome_rounded,
+                                      size: 16,
+                                      color: const Color(
+                                        0xFF7DE2D1,
+                                      ).withValues(alpha: 0.9),
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Flexible(
+                                      child: Text(
+                                        'Auto-captura ativa',
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          color: Colors.white.withValues(
+                                            alpha: 0.85,
+                                          ),
+                                          fontWeight: FontWeight.w600,
+                                          fontSize: 13,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            ),
+                    ),
+                    const SizedBox(width: 12),
 
-        const SizedBox(height: 8),
+                    // Direita: contador tabular de fotos
+                    Container(
+                      height: 48,
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF142E3B),
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      alignment: Alignment.center,
+                      child: RichText(
+                        text: TextSpan(
+                          children: [
+                            TextSpan(
+                              text: '${_frames.length}',
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 16,
+                                fontWeight: FontWeight.w800,
+                                fontFeatures: [FontFeature.tabularFigures()],
+                              ),
+                            ),
+                            TextSpan(
+                              text: '/${guide.totalCount}',
+                              style: TextStyle(
+                                color: Colors.white.withValues(alpha: 0.58),
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures(),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
 
-        Text(
-          aligned ? 'Alinhado — $instruction' : instruction,
-          style: TextStyle(
-            color: aligned ? Colors.greenAccent : Colors.orangeAccent,
-            fontWeight: FontWeight.bold,
+                if (_coverageReport != null ||
+                    _visualValidationInProgress ||
+                    _visualValidationReport != null) ...[
+                  const SizedBox(height: 8),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      if (_coverageReport != null)
+                        Text(
+                          'Cobertura ${_coverageReport!.coveragePercent.toStringAsFixed(0)}%',
+                          style: TextStyle(
+                            color: _coverageReport!.uncoveredPercent > 0
+                                ? const Color(0xFFFBBF24)
+                                : const Color(0xFF34D399),
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      if (_coverageReport != null &&
+                          (_visualValidationInProgress ||
+                              _visualValidationReport != null))
+                        Text(
+                          '  ·  ',
+                          style: TextStyle(
+                            color: Colors.white.withValues(alpha: 0.35),
+                            fontSize: 11.5,
+                          ),
+                        ),
+                      if (_visualValidationInProgress)
+                        Text(
+                          'Validando sobreposição…',
+                          style: TextStyle(
+                            color: Colors.white.withValues(alpha: 0.65),
+                            fontSize: 11.5,
+                          ),
+                        )
+                      else if (_visualValidationReport != null)
+                        Text(
+                          switch (_visualValidationReport!.status) {
+                            SphereVisualValidationStatus.compatible =>
+                              'Sobreposição OK',
+                            SphereVisualValidationStatus
+                                .potentialMisalignment =>
+                              'Possível desalinhamento',
+                            SphereVisualValidationStatus.inconclusive =>
+                              'Sobreposição inconclusiva',
+                          },
+                          style: TextStyle(
+                            color: switch (_visualValidationReport!.status) {
+                              SphereVisualValidationStatus.compatible =>
+                                const Color(0xFF34D399),
+                              SphereVisualValidationStatus
+                                  .potentialMisalignment =>
+                                const Color(0xFFFBBF24),
+                              SphereVisualValidationStatus.inconclusive =>
+                                Colors.white60,
+                            },
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                    ],
+                  ),
+                ],
+              ],
+            ],
           ),
         ),
-
-        if (_visualValidationInProgress)
-          const Padding(
-            padding: EdgeInsets.only(top: 6),
-            child: Text(
-              'Analisando sobreposição…',
-              style: TextStyle(color: Colors.white70, fontSize: 12),
-            ),
-          )
-        else if (_visualValidationReport != null)
-          Padding(
-            padding: const EdgeInsets.only(top: 6),
-            child: Text(
-              switch (_visualValidationReport!.status) {
-                SphereVisualValidationStatus.compatible =>
-                  'Sobreposição visual validada',
-                SphereVisualValidationStatus.potentialMisalignment =>
-                  'Possível desalinhamento com vizinhas',
-                SphereVisualValidationStatus.inconclusive =>
-                  'Sobreposição inconclusiva',
-              },
-              style: TextStyle(
-                color: switch (_visualValidationReport!.status) {
-                  SphereVisualValidationStatus.compatible => Colors.greenAccent,
-                  SphereVisualValidationStatus.potentialMisalignment =>
-                    Colors.orangeAccent,
-                  SphereVisualValidationStatus.inconclusive => Colors.white70,
-                },
-                fontSize: 12,
-              ),
-            ),
-          ),
-
-        if (_coverageReport != null)
-          Text(
-            'Cobertura estimada: ${_coverageReport!.coveragePercent.toStringAsFixed(1)}%'
-            '${_coverageReport!.uncoveredPercent > 0 ? ' · há regiões descobertas' : ''}',
-            style: TextStyle(
-              color: _coverageReport!.uncoveredPercent > 0
-                  ? Colors.orangeAccent
-                  : Colors.greenAccent,
-              fontSize: 12,
-            ),
-          ),
-
-        if (!aligned)
-          Text(
-            'Horizontal: ${headingDelta.abs().toStringAsFixed(0)}° '
-            '${headingDelta >= 0 ? "à direita" : "à esquerda"}\n'
-            'Vertical: ${elevationDelta.abs().toStringAsFixed(0)}° '
-            '${elevationDelta >= 0 ? "para cima" : "para baixo"}',
-            textAlign: TextAlign.center,
-            style: const TextStyle(color: Colors.white70, fontSize: 12),
-          ),
-      ],
+      ),
     );
   }
 
@@ -931,8 +1565,12 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
         });
       },
       onError: (Object error, StackTrace stackTrace) {
-        debugPrint('[Sphere360] Erro no sensor: $error');
-        debugPrintStack(stackTrace: stackTrace);
+        SphereLogger.error(
+          'Erro no sensor de orientação',
+          error: error,
+          stackTrace: stackTrace,
+          tag: 'Sensor',
+        );
 
         if (!mounted) return;
 
@@ -1012,12 +1650,13 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
       );
       final capturedPose = syncSelection?.orientation ?? pose;
       if (kDebugMode) {
-        debugPrint(
-          '[Sphere360][Sync] método=${syncSelection?.method ?? 'none'} '
+        SphereLogger.debug(
+          'método=${syncSelection?.method ?? 'none'} '
           'confiável=${syncSelection?.reliable ?? false} '
           'deltaNs=${syncSelection?.deltaNanos ?? 'n/a'} '
           'cameraTs=${picture.sensorTimestamp ?? 'n/a'} '
           'source=${picture.sensorTimestampSource ?? 'n/a'}',
+          tag: 'Sync',
         );
       }
 
@@ -1039,14 +1678,10 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
 
         final displayHeight = size.needRotate ? size.width : size.height;
 
-        debugPrint(
-          '[Sphere360] JPEG armazenado: '
-          '${size.width}x${size.height}',
-        );
-
-        debugPrint(
-          '[Sphere360] JPEG após orientação EXIF: '
-          '${displayWidth}x$displayHeight',
+        SphereLogger.debug(
+          'JPEG armazenado: ${size.width}x${size.height} '
+          '(EXIF: ${displayWidth}x$displayHeight)',
+          tag: 'Capture',
         );
       }
 
@@ -1094,7 +1729,11 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
         }
       });
 
-      debugPrint('[Sphere360] Foto salva: ${savedImage.path}');
+      SphereLogger.info(
+        'Foto salva: ${savedImage.path} '
+        '(${_guide?.capturedCount}/${_guide?.totalCount})',
+        tag: 'Capture',
+      );
 
       // Recalcula a cobertura com as poses realmente sincronizadas.
       _updateCoverageReport();
@@ -1104,12 +1743,13 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
       if (widget.visualValidationEnabled && kDebugMode && _frames.length > 1) {
         unawaited(_validateVisualOverlap());
       }
-
-      debugPrint(
-        '[Sphere360] Progresso: '
-        '${_guide?.capturedCount}/${_guide?.totalCount}',
+    } catch (error, stackTrace) {
+      SphereLogger.error(
+        'Erro ao capturar foto',
+        error: error,
+        stackTrace: stackTrace,
+        tag: 'Capture',
       );
-    } catch (error) {
       if (!mounted) return;
 
       ScaffoldMessenger.of(context)
@@ -1162,15 +1802,19 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
       );
       if (mounted) setState(() => _visualValidationReport = report);
       if (kDebugMode) {
-        debugPrint(
-          '[Sphere360][VisualValidation] ${report.frameId}: '
-          '${report.status.name} (${report.pairs.length} pares, '
-          '${report.elapsedMilliseconds} ms)',
+        SphereLogger.debug(
+          '${report.frameId}: ${report.status.name} '
+          '(${report.pairs.length} pares, ${report.elapsedMilliseconds} ms)',
+          tag: 'VisualValidation',
         );
       }
     } catch (error, stackTrace) {
-      debugPrint('[Sphere360][VisualValidation] inconclusive: $error');
-      debugPrintStack(stackTrace: stackTrace);
+      SphereLogger.error(
+        'Validação visual inconclusiva',
+        error: error,
+        stackTrace: stackTrace,
+        tag: 'VisualValidation',
+      );
     } finally {
       if (mounted) setState(() => _visualValidationInProgress = false);
     }
@@ -1191,7 +1835,10 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
       );
       if (mounted) setState(() => _coverageReport = report);
     } catch (error) {
-      debugPrint('[Sphere360][Coverage] atualização indisponível: $error');
+      SphereLogger.warning(
+        'Atualização de cobertura indisponível: $error',
+        tag: 'Coverage',
+      );
     }
   }
 
@@ -1251,12 +1898,12 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
       if (calibration != null) {
         await store.saveCalibrationReport(session.id, calibration);
         if (kDebugMode) {
-          debugPrint(
-            '[Sphere360][Calibration] relatório salvo; '
-            'status=${calibration.status} '
+          SphereLogger.debug(
+            'Relatório salvo; status=${calibration.status} '
             'intrinsics=${calibration.intrinsicCalibration.length} '
             'distortion=${calibration.distortion?.length ?? 0} '
             'correction=${calibration.distortionCorrectionMode}',
+            tag: 'Calibration',
           );
         }
       }
@@ -1300,19 +1947,23 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
         strategy: 'KOTLIN_REFERENCE_PDI',
         poseRefinement: 'VISUAL_REFINEMENT',
       );
-      debugPrint(
-        '[Sphere360][Panorama] Gerada: ${result.path} '
-        '(${result.width}x${result.height}, '
+      SphereLogger.info(
+        'Gerada: ${result.path} (${result.width}x${result.height}, '
         '${result.coveragePercent.toStringAsFixed(2)}% projetado)',
+        tag: 'Panorama',
       );
       for (final warning in result.warnings) {
-        debugPrint('[Sphere360][Panorama] Aviso: $warning');
+        SphereLogger.warning(warning, tag: 'Panorama');
       }
     } catch (error, stackTrace) {
       // A sessão já foi salva; falha no processamento não pode impedir o
       // retorno à galeria nem apagar os JPEGs originais.
-      debugPrint('[Sphere360][Panorama] Geração indisponível: $error');
-      debugPrintStack(stackTrace: stackTrace);
+      SphereLogger.error(
+        'Geração indisponível',
+        error: error,
+        stackTrace: stackTrace,
+        tag: 'Panorama',
+      );
     } finally {
       await progressSubscription?.cancel();
     }
@@ -1332,14 +1983,16 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
     final optics = _cameraOptics;
     final guide = _guide;
     if (guide == null) {
-      debugPrint(
-        '[Sphere360][Coverage] Relatório indisponível: guia não inicializado.',
+      SphereLogger.warning(
+        'Relatório indisponível: guia não inicializado.',
+        tag: 'Coverage',
       );
       return;
     }
     if (optics == null) {
-      debugPrint(
-        '[Sphere360][Coverage] Relatório indisponível: óptica não carregada.',
+      SphereLogger.warning(
+        'Relatório indisponível: óptica não carregada.',
+        tag: 'Coverage',
       );
       return;
     }
@@ -1347,8 +2000,9 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
     final horizontalFov = _captureHorizontalFov;
     final verticalFov = _captureVerticalFov;
     if (horizontalFov == null || verticalFov == null) {
-      debugPrint(
-        '[Sphere360][Coverage] Relatório indisponível: FOV não informado.',
+      SphereLogger.warning(
+        'Relatório indisponível: FOV não informado.',
+        tag: 'Coverage',
       );
       return;
     }
@@ -1360,42 +2014,25 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
         horizontalFov: horizontalFov,
         verticalFov: verticalFov,
       );
-      debugPrint(
-        '[Sphere360][Coverage] Fotos: '
-        '${report.capturedPhotoCount}/${report.plannedPhotoCount}',
-      );
-      debugPrint(
-        '[Sphere360][Coverage] FOV utilizado: '
-        '${report.horizontalFov.toStringAsFixed(2)}° x '
-        '${report.verticalFov.toStringAsFixed(2)}°',
-      );
-      debugPrint(
-        '[Sphere360][Coverage] Cobertura planejada: '
-        '${report.plannedCoveragePercent.toStringAsFixed(2)}%',
-      );
-      debugPrint(
-        '[Sphere360][Coverage] Cobertura estimada: '
-        '${report.coveragePercent.toStringAsFixed(2)}%',
-      );
-      debugPrint(
-        '[Sphere360][Coverage] Sobreposição estimada: '
-        '${report.overlapPercent.toStringAsFixed(2)}%',
-      );
-      debugPrint(
-        '[Sphere360][Coverage] Região descoberta: '
-        '${report.uncoveredPercent.toStringAsFixed(2)}%',
-      );
-      debugPrint(
-        '[Sphere360][Coverage] Componentes conectados: '
-        '${report.connectedComponents}',
-      );
-      debugPrint(
-        '[Sphere360][Coverage] Fotografias isoladas: '
-        '${report.isolatedPhotos}',
+      SphereLogger.info(
+        'Fotos: ${report.capturedPhotoCount}/${report.plannedPhotoCount} | '
+        'FOV: ${report.horizontalFov.toStringAsFixed(2)}° x '
+        '${report.verticalFov.toStringAsFixed(2)}° | '
+        'Planejada: ${report.plannedCoveragePercent.toStringAsFixed(2)}% | '
+        'Estimada: ${report.coveragePercent.toStringAsFixed(2)}% | '
+        'Sobreposição: ${report.overlapPercent.toStringAsFixed(2)}% | '
+        'Descoberta: ${report.uncoveredPercent.toStringAsFixed(2)}% | '
+        'Componentes: ${report.connectedComponents} | '
+        'Isoladas: ${report.isolatedPhotos}',
+        tag: 'Coverage',
       );
     } catch (error, stackTrace) {
-      debugPrint('[Sphere360][Coverage] Erro ao gerar relatório: $error');
-      debugPrintStack(stackTrace: stackTrace);
+      SphereLogger.error(
+        'Erro ao gerar relatório de cobertura',
+        error: error,
+        stackTrace: stackTrace,
+        tag: 'Coverage',
+      );
     }
   }
 
@@ -1409,79 +2046,84 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final lensSubtitle = widget.cameraOption?.label ?? 'Panorâmica guiada';
+    final canFinish =
+        !_isCapturing && !_isReverting && !_isFinishing && _frames.isNotEmpty;
+
     return Scaffold(
       backgroundColor: const Color(0xFF07151D),
       appBar: AppBar(
         backgroundColor: const Color(0xFF07151D),
         foregroundColor: Colors.white,
         surfaceTintColor: Colors.transparent,
-        title: const Column(
+        elevation: 0,
+        titleSpacing: 4,
+        title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              'Captura guiada',
-              style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+            const Text(
+              'Captura 360°',
+              style: TextStyle(
+                fontSize: 17,
+                fontWeight: FontWeight.w700,
+                letterSpacing: -0.2,
+              ),
             ),
             Text(
-              'Panorâmica 360°',
-              style: TextStyle(fontSize: 12, color: Colors.white70),
+              lensSubtitle,
+              style: TextStyle(
+                fontSize: 12,
+                color: Colors.white.withValues(alpha: 0.65),
+              ),
             ),
           ],
         ),
         leading: IconButton(
-          icon: const Icon(Icons.close),
-          onPressed: _isFinishing ? null : _cancelCapture,
+          icon: const Icon(Icons.close_rounded),
+          tooltip: 'Cancelar',
+          onPressed: _isFinishing || _isPlanningCapture ? null : _cancelCapture,
         ),
         actions: [
-          TextButton(
-            onPressed:
-                _isCapturing || _isReverting || _isFinishing || _frames.isEmpty
-                ? null
-                : _completeCapture,
-            style: TextButton.styleFrom(
-              foregroundColor: const Color(0xFF7DE2D1),
-              textStyle: const TextStyle(fontWeight: FontWeight.w700),
+          if (_frames.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(right: 12),
+              child: FilledButton(
+                onPressed: canFinish ? _completeCapture : null,
+                style: FilledButton.styleFrom(
+                  backgroundColor: const Color(0xFF087E8B),
+                  foregroundColor: Colors.white,
+                  disabledBackgroundColor: const Color(0xFF1A3A47),
+                  disabledForegroundColor: Colors.white54,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 8,
+                  ),
+                  minimumSize: const ui.Size(0, 36),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(18),
+                  ),
+                ),
+                child: const Text(
+                  'Finalizar',
+                  style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
+                ),
+              ),
             ),
-            child: _isFinishing
-                ? Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      ),
-                      const SizedBox(width: 8),
-                      Text(_finishingMessage ?? 'Processando…'),
-                    ],
-                  )
-                : const Text('Finalizar'),
-          ),
         ],
       ),
       body: Stack(
         children: [
           _buildBody(),
+          if (_isPlanningCapture)
+            _buildLoadingOverlay(
+              title: 'Preparando captura 360°',
+              subtitle:
+                  'Calculando campo de visão e distribuindo os alvos ideais para esta câmera…',
+            ),
           if (_isFinishing)
-            Positioned.fill(
-              child: ColoredBox(
-                color: Colors.black54,
-                child: Center(
-                  child: Card(
-                    child: Padding(
-                      padding: const EdgeInsets.all(24),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const CircularProgressIndicator(),
-                          const SizedBox(height: 16),
-                          Text(_finishingMessage ?? 'Finalizando…'),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              ),
+            _buildLoadingOverlay(
+              title: _finishingMessage ?? 'Finalizando captura…',
+              subtitle: 'Organizando as fotos da sessão.',
             ),
         ],
       ),
@@ -1490,134 +2132,65 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
 
   Widget _buildBody() {
     if (_isLoading) {
-      return const Center(child: CircularProgressIndicator());
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const SizedBox(
+              width: 36,
+              height: 36,
+              child: CircularProgressIndicator(
+                strokeWidth: 3,
+                color: Color(0xFF7DE2D1),
+              ),
+            ),
+            const SizedBox(height: 14),
+            Text(
+              'Inicializando câmera…',
+              style: TextStyle(
+                color: Colors.white.withValues(alpha: 0.78),
+                fontSize: 14,
+              ),
+            ),
+          ],
+        ),
+      );
     }
 
     if (_error != null) {
       return Center(
         child: Padding(
           padding: const EdgeInsets.all(24),
-          child: Text(
-            'Erro ao inicializar a câmera:\n$_error',
-            style: const TextStyle(color: Colors.white),
-            textAlign: TextAlign.center,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(
+                Icons.videocam_off_rounded,
+                size: 44,
+                color: Color(0xFFFF9B9B),
+              ),
+              const SizedBox(height: 12),
+              Text(
+                'Erro ao inicializar a câmera:\n$_error',
+                style: const TextStyle(color: Colors.white),
+                textAlign: TextAlign.center,
+              ),
+            ],
           ),
         ),
       );
     }
 
     if (_cameraBackend == null) {
-      return const Center(child: CircularProgressIndicator());
+      return const Center(
+        child: CircularProgressIndicator(color: Color(0xFF7DE2D1)),
+      );
     }
 
     return Column(
       children: [
         Expanded(child: _buildCameraGuideOverlay()),
-
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              color: const Color(0xFF142B36),
-              borderRadius: BorderRadius.circular(28),
-              border: Border.all(color: Colors.white.withValues(alpha: .08)),
-            ),
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(18, 16, 18, 20),
-              child: Column(
-                children: [
-                  if (_orientationError != null)
-                    Text(
-                      'Erro no sensor: $_orientationError',
-                      style: const TextStyle(color: Color(0xFFFF9B9B)),
-                    ),
-                  _buildGuideStatus(),
-
-                  const SizedBox(height: 16),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      const Icon(
-                        Icons.photo_camera_back_outlined,
-                        color: Color(0xFF7DE2D1),
-                        size: 20,
-                      ),
-                      const SizedBox(width: 8),
-                      Text(
-                        'Fotos capturadas',
-                        style: TextStyle(
-                          color: Colors.white.withValues(alpha: .72),
-                          fontSize: 14,
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Text(
-                        '${_frames.length}',
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 18,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                      if (_guide != null) ...[
-                        Text(
-                          ' / ${_guide!.totalCount}',
-                          style: TextStyle(
-                            color: Colors.white.withValues(alpha: .62),
-                            fontSize: 14,
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
-
-                  const SizedBox(height: 12),
-
-                  OutlinedButton.icon(
-                    onPressed: _frames.isEmpty || _isCapturing || _isReverting
-                        ? null
-                        : _undoLastCapture,
-                    icon: const Icon(Icons.replay),
-                    label: const Text('Refazer última foto'),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: Colors.white,
-                      side: BorderSide(
-                        color: Colors.white.withValues(alpha: .22),
-                      ),
-                      minimumSize: const ui.Size(48, 46),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(15),
-                      ),
-                    ),
-                  ),
-
-                  const SizedBox(height: 14),
-
-                  IconButton.filled(
-                    onPressed:
-                        _isCapturing ||
-                            (_guide != null && _orientationError == null)
-                        ? null
-                        : () => _capturePhoto(),
-                    iconSize: 34,
-                    style: IconButton.styleFrom(
-                      backgroundColor: const Color(0xFF087E8B),
-                      foregroundColor: Colors.white,
-                      disabledBackgroundColor: const Color(0xFF31535A),
-                      minimumSize: const ui.Size(72, 72),
-                      shape: const CircleBorder(
-                        side: BorderSide(color: Color(0xFF7DE2D1), width: 3),
-                      ),
-                    ),
-                    icon: _isCapturing
-                        ? const CircularProgressIndicator()
-                        : const Icon(Icons.camera_alt),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
+        _buildBottomDock(),
       ],
     );
   }

@@ -1,3 +1,6 @@
+import 'dart:io';
+
+import 'package:flutter/painting.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:sphere_360/sphere_360.dart';
 
@@ -32,11 +35,13 @@ class SessionGalleryCubit extends Cubit<SessionGalleryState> {
       ),
     );
     try {
+      final loaded = await _loadSessions();
       emit(
         state.copyWith(
           status: SessionGalleryStatus.ready,
-          sessions: await _loadSessions(),
+          sessions: loaded,
           operation: GalleryOperation.none,
+          imageRevision: refreshing ? state.imageRevision + 1 : state.imageRevision,
         ),
       );
       final selectedId = state.selectedSession?.id;
@@ -56,16 +61,32 @@ class SessionGalleryCubit extends Cubit<SessionGalleryState> {
     }
   }
 
+  Future<void> _evictPanoramaCache(String sessionId) async {
+    final match = state.sessions.where((item) => item.id == sessionId).firstOrNull ??
+        (state.selectedSession?.id == sessionId ? state.selectedSession : null);
+    for (final path in [match?.panoramaPath, match?.enhancedPanoramaPath]) {
+      if (path != null && path.isNotEmpty) {
+        await FileImage(File(path)).evict();
+      }
+    }
+  }
+
   Future<void> generate(String sessionId) async {
+    await _evictPanoramaCache(sessionId);
     emit(
       state.copyWith(
         operation: GalleryOperation.generating,
+        showEnhanced: false,
         clearMessage: true,
       ),
     );
     try {
       await _generatePanorama(sessionId);
+      await _evictPanoramaCache(sessionId);
+      emit(state.copyWith(imageRevision: state.imageRevision + 1));
       await load(refreshing: true);
+      await _evictPanoramaCache(sessionId);
+      emit(state.copyWith(imageRevision: state.imageRevision + 1));
     } catch (error) {
       emit(
         state.copyWith(
@@ -82,6 +103,7 @@ class SessionGalleryCubit extends Cubit<SessionGalleryState> {
     Uri backendUri, {
     required bool replaceExisting,
   }) async {
+    await _evictPanoramaCache(sessionId);
     emit(
       state.copyWith(operation: GalleryOperation.enhancing, clearMessage: true),
     );
@@ -91,8 +113,16 @@ class SessionGalleryCubit extends Cubit<SessionGalleryState> {
         backendUri: backendUri,
         replaceExisting: replaceExisting,
       );
-      emit(state.copyWith(showEnhanced: true));
+      await _evictPanoramaCache(sessionId);
+      emit(
+        state.copyWith(
+          showEnhanced: true,
+          imageRevision: state.imageRevision + 1,
+        ),
+      );
       await load(refreshing: true);
+      await _evictPanoramaCache(sessionId);
+      emit(state.copyWith(imageRevision: state.imageRevision + 1));
     } catch (error) {
       emit(
         state.copyWith(
@@ -106,8 +136,14 @@ class SessionGalleryCubit extends Cubit<SessionGalleryState> {
 
   Future<void> discard(String sessionId) async {
     try {
+      await _evictPanoramaCache(sessionId);
       await _discardEnhancement(sessionId);
-      emit(state.copyWith(showEnhanced: false));
+      emit(
+        state.copyWith(
+          showEnhanced: false,
+          imageRevision: state.imageRevision + 1,
+        ),
+      );
       await load(refreshing: true);
     } catch (error) {
       emit(state.copyWith(message: error.toString()));

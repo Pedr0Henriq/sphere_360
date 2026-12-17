@@ -12,6 +12,7 @@ class SessionGalleryState {
     this.selectedSession,
     this.operation = GalleryOperation.none,
     this.showEnhanced = false,
+    this.imageRevision = 0,
   });
 
   final SessionGalleryStatus status;
@@ -20,6 +21,7 @@ class SessionGalleryState {
   final SphereStoredSession? selectedSession;
   final GalleryOperation operation;
   final bool showEnhanced;
+  final int imageRevision;
 
   SessionGalleryState copyWith({
     SessionGalleryStatus? status,
@@ -29,6 +31,7 @@ class SessionGalleryState {
     SphereStoredSession? selectedSession,
     GalleryOperation? operation,
     bool? showEnhanced,
+    int? imageRevision,
   }) => SessionGalleryState(
     status: status ?? this.status,
     sessions: sessions ?? this.sessions,
@@ -36,5 +39,6 @@ class SessionGalleryState {
     selectedSession: selectedSession ?? this.selectedSession,
     operation: operation ?? this.operation,
     showEnhanced: showEnhanced ?? this.showEnhanced,
+    imageRevision: imageRevision ?? this.imageRevision,
   );
 }

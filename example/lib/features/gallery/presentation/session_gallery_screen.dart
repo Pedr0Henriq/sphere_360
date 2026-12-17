@@ -174,6 +174,9 @@ class _SessionGalleryScreenState extends State<SessionGalleryScreen> {
                       : () => Navigator.of(context).push(
                           MaterialPageRoute<void>(
                             builder: (_) => SpherePanoramaViewer(
+                              key: ValueKey(
+                                '$displayedPanorama#${state.imageRevision}',
+                              ),
                               image: FileImage(File(displayedPanorama)),
                             ),
                           ),
@@ -194,8 +197,10 @@ class _SessionGalleryScreenState extends State<SessionGalleryScreen> {
                     .showSnackBar(SnackBar(content: Text(state.message!)));
               }
             },
-            child: Column(
+            child: Stack(
               children: [
+                Column(
+                  children: [
                 if (panorama != null)
                   Padding(
                     padding: const EdgeInsets.fromLTRB(20, 8, 20, 16),
@@ -207,7 +212,10 @@ class _SessionGalleryScreenState extends State<SessionGalleryScreen> {
                             : () => Navigator.of(context).push(
                                 MaterialPageRoute<void>(
                                   builder: (_) => SpherePanoramaViewer(
-                                    image: FileImage(File(displayedPanorama!)),
+                                    key: ValueKey(
+                                      '${displayedPanorama!}#${state.imageRevision}',
+                                    ),
+                                    image: FileImage(File(displayedPanorama)),
                                   ),
                                 ),
                               ),
@@ -218,6 +226,9 @@ class _SessionGalleryScreenState extends State<SessionGalleryScreen> {
                             children: [
                               Image.file(
                                 File(displayedPanorama!),
+                                key: ValueKey(
+                                  '$displayedPanorama#${state.imageRevision}',
+                                ),
                                 fit: BoxFit.cover,
                                 errorBuilder: (_, _, _) => const ColoredBox(
                                   color: Color(0xFFE5F1F1),
@@ -492,6 +503,68 @@ class _SessionGalleryScreenState extends State<SessionGalleryScreen> {
                     },
                   ),
                 ),
+              ],
+            ),
+                if (state.operation == GalleryOperation.generating ||
+                    state.operation == GalleryOperation.enhancing)
+                  Positioned.fill(
+                    child: ColoredBox(
+                      color: Colors.black.withValues(alpha: 0.45),
+                      child: Center(
+                        child: Container(
+                          margin: const EdgeInsets.symmetric(horizontal: 32),
+                          padding: const EdgeInsets.fromLTRB(24, 24, 24, 22),
+                          decoration: BoxDecoration(
+                            color: Theme.of(context).colorScheme.surface,
+                            borderRadius: BorderRadius.circular(24),
+                            boxShadow: const [
+                              BoxShadow(
+                                color: Colors.black26,
+                                blurRadius: 24,
+                                offset: Offset(0, 10),
+                              ),
+                            ],
+                          ),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const SizedBox(
+                                width: 38,
+                                height: 38,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 3.2,
+                                ),
+                              ),
+                              const SizedBox(height: 16),
+                              Text(
+                                state.operation == GalleryOperation.generating
+                                    ? 'Gerando panorama 360°…'
+                                    : 'Aprimorando com IA…',
+                                textAlign: TextAlign.center,
+                                style: const TextStyle(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              const SizedBox(height: 6),
+                              Text(
+                                state.operation == GalleryOperation.generating
+                                    ? 'Costurando e mesclando as fotos capturadas.'
+                                    : 'Enviando o panorama para melhoria visual.',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  color: Theme.of(
+                                    context,
+                                  ).colorScheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
               ],
             ),
           ),

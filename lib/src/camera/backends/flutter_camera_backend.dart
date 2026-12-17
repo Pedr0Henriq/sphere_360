@@ -19,6 +19,7 @@ class FlutterCameraBackend implements SphereCameraBackend {
 
   CameraController? _controller;
   CameraDescription? _description;
+  bool _exposureLocked = false;
 
   @override
   String? get cameraId => _description?.name;
@@ -49,9 +50,10 @@ class FlutterCameraBackend implements SphereCameraBackend {
       (camera) => camera.lensDirection == _lensDirection,
       orElse: () => cameras.first,
     );
+
     final controller = CameraController(
       description,
-      ResolutionPreset.high,
+      ResolutionPreset.max,
       enableAudio: false,
     );
 
@@ -59,6 +61,7 @@ class FlutterCameraBackend implements SphereCameraBackend {
       await controller.initialize();
       _description = description;
       _controller = controller;
+      _exposureLocked = false;
     } catch (_) {
       await controller.dispose();
       rethrow;
@@ -101,7 +104,16 @@ class FlutterCameraBackend implements SphereCameraBackend {
 
   @override
   Future<SphereCameraPhoto> capture() async {
-    final picture = await _activeController.takePicture();
+    final controller = _activeController;
+    final picture = await controller.takePicture();
+    if (!_exposureLocked) {
+      _exposureLocked = true;
+      try {
+        await controller.setExposureMode(ExposureMode.locked);
+      } catch (_) {
+        // Alguns dispositivos/backends podem não suportar trava de exposição.
+      }
+    }
     return SphereCameraPhoto(path: picture.path);
   }
 
@@ -110,6 +122,7 @@ class FlutterCameraBackend implements SphereCameraBackend {
     final controller = _controller;
     _controller = null;
     _description = null;
+    _exposureLocked = false;
     await controller?.dispose();
   }
 }

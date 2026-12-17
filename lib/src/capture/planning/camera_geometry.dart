@@ -18,6 +18,28 @@ class CameraGeometry {
   double get verticalHalfTangent =>
       math.tan(verticalFovDegrees * math.pi / 360);
 
+  /// Ajusta o FOV quando a câmera entrega um stream/JPEG com proporção diferente
+  /// do sensor físico (ex.: sensor 4:3 capturado em 16:9 pelo CameraX).
+  CameraGeometry croppedToAspect(double captureAspect) {
+    if (!captureAspect.isFinite || captureAspect <= 0) return this;
+    final sensorAspect = horizontalHalfTangent / verticalHalfTangent;
+    if ((captureAspect - sensorAspect).abs() <= 0.01) return this;
+    if (captureAspect < sensorAspect) {
+      final croppedHalfTanH = verticalHalfTangent * captureAspect;
+      final croppedFovH = 2 * math.atan(croppedHalfTanH) * 180 / math.pi;
+      return CameraGeometry(
+        horizontalFovDegrees: croppedFovH,
+        verticalFovDegrees: verticalFovDegrees,
+      );
+    }
+    final croppedHalfTanV = horizontalHalfTangent / captureAspect;
+    final croppedFovV = 2 * math.atan(croppedHalfTanV) * 180 / math.pi;
+    return CameraGeometry(
+      horizontalFovDegrees: horizontalFovDegrees,
+      verticalFovDegrees: croppedFovV,
+    );
+  }
+
   /// O plugin usa o eixo óptico traseiro local -Z.
   bool containsLocalDirection(SphericalDirection direction) {
     if (direction.z >= -1e-9) return false;

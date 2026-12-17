@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../../models/sphere_capture_session.dart';
+import '../../../logging/sphere_logger.dart';
 import '../../../orientation/sphere_orientation.dart';
 
 /// Panorama parcial compartilhado por todas as fotografias capturadas.
@@ -173,7 +174,10 @@ class _SphereIncrementalPreviewState extends State<SphereIncrementalPreview> {
         setState(() => _program = program);
       }
     } catch (error) {
-      debugPrint('[Sphere360][IncrementalPreview] shader indisponível: $error');
+      SphereLogger.warning(
+        'Shader indisponível: $error',
+        tag: 'IncrementalPreview',
+      );
     }
   }
 
@@ -217,8 +221,12 @@ class _SphereIncrementalPreviewState extends State<SphereIncrementalPreview> {
         }
       } catch (error, stackTrace) {
         _atlas.failedPhotographs++;
-        debugPrint('[Sphere360][IncrementalPreview] falha: $error');
-        debugPrintStack(stackTrace: stackTrace);
+        SphereLogger.error(
+          'Falha ao integrar frame',
+          error: error,
+          stackTrace: stackTrace,
+          tag: 'IncrementalPreview',
+        );
       }
     }
     if (mounted) {
@@ -256,8 +264,9 @@ class _SphereIncrementalPreviewState extends State<SphereIncrementalPreview> {
       _pendingPhotoPath = frame.path;
       setState(() {});
     } catch (error) {
-      debugPrint(
-        '[Sphere360][IncrementalPreview] prévia imediata falhou: $error',
+      SphereLogger.warning(
+        'Prévia imediata falhou: $error',
+        tag: 'IncrementalPreview',
       );
     }
   }

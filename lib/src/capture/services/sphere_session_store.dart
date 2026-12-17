@@ -146,6 +146,29 @@ class SphereSessionStore {
     }
   }
 
+  /// Remove os panoramas gerados anteriormente (incluindo IA antiga) antes de
+  /// regerar um novo panorama a partir das mesmas fotos da sessão.
+  Future<void> deleteGeneratedPanoramas(String sessionId) async {
+    final directory = await sessionDirectory(sessionId);
+    const generatedFiles = [
+      'panorama.jpg',
+      'panorama_blend.jpg',
+      'panorama_max.jpg',
+      'panorama_reference_sem_pdi.jpg',
+      'panorama_reference_pdi.jpg',
+      'panorama_ai.jpg',
+      'panorama_ai_report.json',
+    ];
+    for (final name in generatedFiles) {
+      final file = File('${directory.path}/$name');
+      if (await file.exists()) await file.delete();
+    }
+    final postProcessing = Directory('${directory.path}/post_processing');
+    if (await postProcessing.exists()) {
+      await postProcessing.delete(recursive: true);
+    }
+  }
+
   Future<SphereCaptureSession?> loadSession(String sessionId) async {
     final directory = await sessionDirectory(sessionId);
     final manifest = File('${directory.path}/session.json');

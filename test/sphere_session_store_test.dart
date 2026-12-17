@@ -171,4 +171,33 @@ void main() {
     expect(loaded.frames.single.orientation!.timestampNanos, 123);
     expect(loaded.capturePlanId, 'compact13');
   });
+
+  test(
+    'deleteGeneratedPanoramas remove panoramas antigos e preserva frames',
+    () async {
+      final sessionStore = store();
+      await createSession(sessionStore, 'regen');
+      final directory = await sessionStore.sessionDirectory('regen');
+
+      final frame = File('${directory.path}/frame_1.jpg');
+      final panorama = File('${directory.path}/panorama.jpg');
+      final enhanced = File('${directory.path}/panorama_ai.jpg');
+      final report = File('${directory.path}/panorama_ai_report.json');
+      final postDir = Directory('${directory.path}/post_processing');
+
+      await panorama.writeAsBytes(const [1, 2, 3]);
+      await enhanced.writeAsBytes(const [4, 5, 6]);
+      await report.writeAsString('{"ok": true}');
+      await postDir.create(recursive: true);
+      await File('${postDir.path}/stage.jpg').writeAsBytes(const [7, 8]);
+
+      await sessionStore.deleteGeneratedPanoramas('regen');
+
+      expect(await frame.exists(), isTrue);
+      expect(await panorama.exists(), isFalse);
+      expect(await enhanced.exists(), isFalse);
+      expect(await report.exists(), isFalse);
+      expect(await postDir.exists(), isFalse);
+    },
+  );
 }
