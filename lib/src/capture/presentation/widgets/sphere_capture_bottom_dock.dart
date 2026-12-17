@@ -1,0 +1,400 @@
+import 'package:flutter/material.dart';
+
+import '../../coverage/sphere_capture_coverage_report.dart';
+import '../../guidance/sphere_capture_guide.dart';
+import '../../validation/sphere_capture_visual_validation.dart';
+
+/// Barra inferior compacta na zona do polegar para iniciar captura, acompanhar
+/// progresso, desfazer última foto e concluir a sessão.
+class SphereCaptureBottomDock extends StatelessWidget {
+  final SphereCaptureGuide? guide;
+  final bool hasOrientation;
+  final String? orientationError;
+  final int capturedCount;
+  final bool isPlanningCapture;
+  final bool isCapturing;
+  final bool isReverting;
+  final bool isFinishing;
+  final SphereCaptureCoverageReport? coverageReport;
+  final bool visualValidationInProgress;
+  final SphereVisualValidationReport? visualValidationReport;
+  final VoidCallback onStartGuided;
+  final VoidCallback onUndoLast;
+  final VoidCallback onManualCapture;
+  final VoidCallback onComplete;
+
+  const SphereCaptureBottomDock({
+    super.key,
+    required this.guide,
+    required this.hasOrientation,
+    required this.orientationError,
+    required this.capturedCount,
+    required this.isPlanningCapture,
+    required this.isCapturing,
+    required this.isReverting,
+    required this.isFinishing,
+    required this.coverageReport,
+    required this.visualValidationInProgress,
+    required this.visualValidationReport,
+    required this.onStartGuided,
+    required this.onUndoLast,
+    required this.onManualCapture,
+    required this.onComplete,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final currentGuide = guide;
+    final allCaptured =
+        currentGuide != null &&
+        currentGuide.capturedCount >= currentGuide.totalCount;
+    final progress = currentGuide != null && currentGuide.totalCount > 0
+        ? (currentGuide.capturedCount / currentGuide.totalCount).clamp(0.0, 1.0)
+        : 0.0;
+
+    return Container(
+      decoration: BoxDecoration(
+        color: const Color(0xFF0E212B),
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+        border: Border(
+          top: BorderSide(color: Colors.white.withValues(alpha: 0.08)),
+        ),
+      ),
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(18, 12, 18, 14),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (orientationError != null) _buildSensorErrorBanner(),
+              if (currentGuide == null)
+                _buildPreStartControls()
+              else ...[
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(4),
+                  child: LinearProgressIndicator(
+                    value: progress,
+                    minHeight: 5,
+                    backgroundColor: const Color(0xFF1C3644),
+                    valueColor: AlwaysStoppedAnimation<Color>(
+                      allCaptured
+                          ? const Color(0xFF34D399)
+                          : const Color(0xFF7DE2D1),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 14),
+                _buildActiveControls(currentGuide, allCaptured: allCaptured),
+                if (coverageReport != null ||
+                    visualValidationInProgress ||
+                    visualValidationReport != null) ...[
+                  const SizedBox(height: 8),
+                  _buildMetricsFooter(),
+                ],
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSensorErrorBanner() {
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: const Color(0xFF471A21),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: const Color(0xFFFF9B9B).withValues(alpha: 0.4),
+        ),
+      ),
+      child: Row(
+        children: [
+          const Icon(
+            Icons.sensors_off_rounded,
+            color: Color(0xFFFF9B9B),
+            size: 18,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              'Sensor indisponível: $orientationError',
+              style: const TextStyle(color: Color(0xFFFFD1D1), fontSize: 12.5),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPreStartControls() {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        SizedBox(
+          width: double.infinity,
+          height: 54,
+          child: FilledButton.icon(
+            onPressed: !hasOrientation || isPlanningCapture
+                ? null
+                : onStartGuided,
+            icon: const Icon(Icons.explore_rounded, size: 22),
+            label: Text(
+              !hasOrientation
+                  ? 'Calibrando sensores…'
+                  : 'Iniciar captura 360°',
+              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+            ),
+            style: FilledButton.styleFrom(
+              backgroundColor: const Color(0xFF087E8B),
+              foregroundColor: Colors.white,
+              disabledBackgroundColor: const Color(0xFF1B3A47),
+              disabledForegroundColor: Colors.white54,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(16),
+              ),
+            ),
+          ),
+        ),
+        if (orientationError != null) ...[
+          const SizedBox(height: 10),
+          SizedBox(
+            width: double.infinity,
+            height: 46,
+            child: OutlinedButton.icon(
+              onPressed: isCapturing ? null : onManualCapture,
+              icon: const Icon(Icons.camera_alt_rounded, size: 19),
+              label: const Text('Capturar foto manualmente'),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: Colors.white,
+                side: BorderSide(color: Colors.white.withValues(alpha: 0.2)),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildActiveControls(
+    SphereCaptureGuide currentGuide, {
+    required bool allCaptured,
+  }) {
+    return Row(
+      children: [
+        SizedBox(
+          height: 48,
+          child: OutlinedButton.icon(
+            onPressed: capturedCount == 0 || isCapturing || isReverting
+                ? null
+                : onUndoLast,
+            icon: const Icon(Icons.undo_rounded, size: 19),
+            label: const Text('Refazer'),
+            style: OutlinedButton.styleFrom(
+              foregroundColor: Colors.white,
+              disabledForegroundColor: Colors.white30,
+              side: BorderSide(color: Colors.white.withValues(alpha: 0.18)),
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: allCaptured
+              ? SizedBox(
+                  height: 48,
+                  child: FilledButton.icon(
+                    onPressed: isCapturing || isReverting || isFinishing
+                        ? null
+                        : onComplete,
+                    icon: const Icon(Icons.check_circle_rounded, size: 20),
+                    label: const Text(
+                      'Concluir',
+                      style: TextStyle(fontWeight: FontWeight.w700),
+                    ),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: const Color(0xFF34D399),
+                      foregroundColor: const Color(0xFF07151D),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                    ),
+                  ),
+                )
+              : orientationError != null
+              ? SizedBox(
+                  height: 48,
+                  child: FilledButton.icon(
+                    onPressed: isCapturing ? null : onManualCapture,
+                    icon: const Icon(Icons.camera_alt_rounded),
+                    label: const Text('Capturar'),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: const Color(0xFF087E8B),
+                      foregroundColor: Colors.white,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                    ),
+                  ),
+                )
+              : Container(
+                  height: 48,
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF142E3B),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(
+                      color: isCapturing
+                          ? const Color(0xFF7DE2D1)
+                          : Colors.white.withValues(alpha: 0.08),
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      if (isCapturing) ...[
+                        const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2.2,
+                            color: Color(0xFF7DE2D1),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        const Text(
+                          'Capturando…',
+                          style: TextStyle(
+                            color: Color(0xFF7DE2D1),
+                            fontWeight: FontWeight.w600,
+                            fontSize: 13.5,
+                          ),
+                        ),
+                      ] else ...[
+                        Icon(
+                          Icons.auto_awesome_rounded,
+                          size: 16,
+                          color: const Color(0xFF7DE2D1).withValues(alpha: 0.9),
+                        ),
+                        const SizedBox(width: 6),
+                        Flexible(
+                          child: Text(
+                            'Auto-captura ativa',
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: Colors.white.withValues(alpha: 0.85),
+                              fontWeight: FontWeight.w600,
+                              fontSize: 13,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+        ),
+        const SizedBox(width: 12),
+        Container(
+          height: 48,
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          decoration: BoxDecoration(
+            color: const Color(0xFF142E3B),
+            borderRadius: BorderRadius.circular(14),
+          ),
+          alignment: Alignment.center,
+          child: RichText(
+            text: TextSpan(
+              children: [
+                TextSpan(
+                  text: '$capturedCount',
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 16,
+                    fontWeight: FontWeight.w800,
+                    fontFeatures: [FontFeature.tabularFigures()],
+                  ),
+                ),
+                TextSpan(
+                  text: '/${currentGuide.totalCount}',
+                  style: TextStyle(
+                    color: Colors.white.withValues(alpha: 0.58),
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildMetricsFooter() {
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        if (coverageReport != null)
+          Text(
+            'Cobertura ${coverageReport!.coveragePercent.toStringAsFixed(0)}%',
+            style: TextStyle(
+              color: coverageReport!.uncoveredPercent > 0
+                  ? const Color(0xFFFBBF24)
+                  : const Color(0xFF34D399),
+              fontSize: 11.5,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        if (coverageReport != null &&
+            (visualValidationInProgress || visualValidationReport != null))
+          Text(
+            '  ·  ',
+            style: TextStyle(
+              color: Colors.white.withValues(alpha: 0.35),
+              fontSize: 11.5,
+            ),
+          ),
+        if (visualValidationInProgress)
+          Text(
+            'Validando sobreposição…',
+            style: TextStyle(
+              color: Colors.white.withValues(alpha: 0.65),
+              fontSize: 11.5,
+            ),
+          )
+        else if (visualValidationReport != null)
+          Text(
+            switch (visualValidationReport!.status) {
+              SphereVisualValidationStatus.compatible => 'Sobreposição OK',
+              SphereVisualValidationStatus.potentialMisalignment =>
+                'Possível desalinhamento',
+              SphereVisualValidationStatus.inconclusive =>
+                'Sobreposição inconclusiva',
+            },
+            style: TextStyle(
+              color: switch (visualValidationReport!.status) {
+                SphereVisualValidationStatus.compatible =>
+                  const Color(0xFF34D399),
+                SphereVisualValidationStatus.potentialMisalignment =>
+                  const Color(0xFFFBBF24),
+                SphereVisualValidationStatus.inconclusive => Colors.white60,
+              },
+              fontSize: 11.5,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+      ],
+    );
+  }
+}

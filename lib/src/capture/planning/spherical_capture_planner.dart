@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import '../guidance/sphere_capture_guide.dart';
 import '../../orientation/sphere_orientation.dart';
@@ -68,16 +69,38 @@ class CaptureOverlapAnalyzer {
     if (targets.length != orientations.length) {
       throw ArgumentError('targets e orientations devem ter o mesmo tamanho');
     }
-    final masks = [
-      for (final orientation in orientations)
-        validator.coverageMaskFor(orientation).toSet(),
-    ];
+    final sampleCount = validator.samples.directions.length;
+    final wordCount = (sampleCount + 31) >> 5;
+    final masks = List<Uint32List>.generate(targets.length, (i) {
+      final bits = Uint32List(wordCount);
+      for (final sampleIndex in validator.coverageMaskFor(orientations[i])) {
+        bits[sampleIndex >> 5] |= 1 << (sampleIndex & 31);
+      }
+      return bits;
+    });
+    final maskCounts = Int32List(targets.length);
+    for (var i = 0; i < targets.length; i++) {
+      var count = 0;
+      final bits = masks[i];
+      for (var w = 0; w < wordCount; w++) {
+        count += _popcount32(bits[w]);
+      }
+      maskCounts[i] = count;
+    }
     final pairs = <CaptureOverlapPair>[];
     final adjacency = List.generate(targets.length, (_) => <int>{});
     for (var left = 0; left < targets.length; left++) {
+      final leftBits = masks[left];
+      final leftCount = maskCounts[left];
       for (var right = left + 1; right < targets.length; right++) {
-        final smaller = math.min(masks[left].length, masks[right].length);
-        final shared = masks[left].intersection(masks[right]).length;
+        final rightBits = masks[right];
+        final rightCount = maskCounts[right];
+        final smaller = math.min(leftCount, rightCount);
+        var shared = 0;
+        for (var w = 0; w < wordCount; w++) {
+          final both = leftBits[w] & rightBits[w];
+          if (both != 0) shared += _popcount32(both);
+        }
         final ratio = smaller == 0 ? 0.0 : shared / smaller;
         final edge = ratio >= minimumPairOverlap;
         pairs.add(
@@ -85,14 +108,11 @@ class CaptureOverlapAnalyzer {
             firstId: targets[left].id,
             secondId: targets[right].id,
             sharedSamples: shared,
-            firstSamples: masks[left].length,
-            secondSamples: masks[right].length,
+            firstSamples: leftCount,
+            secondSamples: rightCount,
             sharedOverSmaller: ratio,
             isEdge: edge,
-            sharedAreaSteradians: samplesArea(
-              shared,
-              validator.samples.directions.length,
-            ),
+            sharedAreaSteradians: samplesArea(shared, sampleCount),
           ),
         );
         if (edge) {
@@ -323,17 +343,81 @@ class SphericalCapturePlanner {
   }
 
   SphericalCapturePlan? findBest({double initialHeading = 0}) {
-    final candidates = _generateCandidates(initialHeading);
+    final candidates = _generateCandidates(
+      initialHeading,
+    ).take(config.maximumCandidates).toList(growable: false);
+    // Ordena por menor quantidade de fotos para encerrar assim que o menor
+    // número válido de fotos for totalmente explorado.
+    candidates.sort((a, b) => a.length.compareTo(b.length));
+
     SphericalCapturePlan? best;
     var evaluated = 0;
     var validCandidates = 0;
     final reasons = <String, int>{};
-    for (final candidate in candidates.take(config.maximumCandidates)) {
+    for (final candidate in candidates) {
+      if (best != null && candidate.length > best.photographCount) {
+        break;
+      }
       evaluated++;
-      final plan = _evaluate('rings_$evaluated', candidate);
-      final reason = _invalidReason(plan);
-      if (reason != null) reasons[reason] = (reasons[reason] ?? 0) + 1;
-      if (!plan.valid) continue;
+      final orientations = [for (final target in candidate) target.orientation];
+      final nominal = validator.validate(orientations);
+      if (nominal.coveragePercent < config.minimumCoveragePercent) {
+        reasons['nominalCoverage'] = (reasons['nominalCoverage'] ?? 0) + 1;
+        continue;
+      }
+
+      final robust = validator.validate(
+        orientations,
+        orientationPerturbationDegrees: config.angularToleranceDegrees,
+        rollPerturbationDegrees: config.rollUncertaintyDegrees,
+      );
+      if (robust.coveragePercent < config.minimumRobustCoveragePercent) {
+        reasons['robustCoverage'] = (reasons['robustCoverage'] ?? 0) + 1;
+        continue;
+      }
+
+      // Se já temos um plano válido com a mesma quantidade de fotos e cobertura
+      // robusta estritamente maior, não precisamos rodar a análise de grafo.
+      if (best != null &&
+          candidate.length == best.photographCount &&
+          robust.coveragePercent < best.robust.coveragePercent) {
+        continue;
+      }
+
+      final overlap = CaptureOverlapAnalyzer(validator: validator).analyze(
+        targets: [
+          for (final target in candidate)
+            SphereCaptureTarget(
+              id: target.id,
+              heading: target.heading,
+              elevation: target.elevation,
+            ),
+        ],
+        orientations: orientations,
+        minimumPairOverlap: config.minimumPairOverlap,
+      );
+      if (overlap.connectedComponents != 1) {
+        reasons['disconnectedGraph'] = (reasons['disconnectedGraph'] ?? 0) + 1;
+        continue;
+      }
+      if (overlap.isolatedIds.isNotEmpty) {
+        reasons['isolatedPhotographs'] =
+            (reasons['isolatedPhotographs'] ?? 0) + 1;
+        continue;
+      }
+
+      final plan = SphericalCapturePlan(
+        id: 'rings_$evaluated',
+        targets: List.unmodifiable(candidate),
+        nominal: nominal,
+        robust: robust,
+        overlap: overlap,
+        valid: true,
+        evaluatedCandidates: 1,
+        rejectedCandidates: 0,
+        rejectionReasons: const {},
+        geometry: geometry,
+      );
       validCandidates++;
       if (best == null || _isBetter(plan, best)) best = plan;
     }
@@ -536,24 +620,14 @@ class SphericalCapturePlanner {
         (current.overlap.minimumEdgeOverlap ?? 0);
   }
 
-  String? _invalidReason(SphericalCapturePlan plan) {
-    if (plan.nominal.coveragePercent < config.minimumCoveragePercent) {
-      return 'nominalCoverage';
-    }
-    if (plan.robust.coveragePercent < config.minimumRobustCoveragePercent) {
-      return 'robustCoverage';
-    }
-    if (plan.overlap.connectedComponents != 1) {
-      return 'disconnectedGraph';
-    }
-    if (plan.overlap.isolatedIds.isNotEmpty) {
-      return 'isolatedPhotographs';
-    }
-    return null;
-  }
-
   static double _heading(double value) => (value % 360 + 360) % 360;
 }
 
 double samplesArea(int sharedSamples, int totalSamples) =>
     totalSamples == 0 ? 0 : sharedSamples / totalSamples * 4 * math.pi;
+
+int _popcount32(int value) {
+  var v = value - ((value >>> 1) & 0x55555555);
+  v = (v & 0x33333333) + ((v >>> 2) & 0x33333333);
+  return (((v + (v >>> 4)) & 0x0f0f0f0f) * 0x01010101) >>> 24;
+}
