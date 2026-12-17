@@ -18,4 +18,8 @@ class SphereStoredSession {
   final String? capturePlanId;
 
   int get frameCount => framePaths.length;
+
+  /// Indica se a captura foi feita no modo rápido horizontal/parcial.
+  bool get isHorizontalPanorama =>
+      capturePlanId?.startsWith('horizontal_') ?? false;
 }

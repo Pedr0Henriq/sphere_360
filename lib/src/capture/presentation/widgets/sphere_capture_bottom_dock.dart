@@ -2,11 +2,14 @@ import 'package:flutter/material.dart';
 
 import '../../coverage/sphere_capture_coverage_report.dart';
 import '../../guidance/sphere_capture_guide.dart';
+import '../../planning/sphere_capture_plan_runner.dart';
 import '../../validation/sphere_capture_visual_validation.dart';
 
 /// Barra inferior compacta na zona do polegar para iniciar captura, acompanhar
 /// progresso, desfazer última foto e concluir a sessão.
 class SphereCaptureBottomDock extends StatelessWidget {
+  final SphereCaptureMode captureMode;
+  final ValueChanged<SphereCaptureMode> onCaptureModeChanged;
   final SphereCaptureGuide? guide;
   final bool hasOrientation;
   final String? orientationError;
@@ -25,6 +28,8 @@ class SphereCaptureBottomDock extends StatelessWidget {
 
   const SphereCaptureBottomDock({
     super.key,
+    required this.captureMode,
+    required this.onCaptureModeChanged,
     required this.guide,
     required this.hasOrientation,
     required this.orientationError,
@@ -132,9 +137,36 @@ class SphereCaptureBottomDock extends StatelessWidget {
   }
 
   Widget _buildPreStartControls() {
+    final isHorizontal = captureMode == SphereCaptureMode.horizontal;
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
+        Row(
+          children: [
+            Expanded(
+              child: _ModeOptionChip(
+                selected: isHorizontal,
+                enabled: !isPlanningCapture,
+                icon: Icons.panorama_horizontal_rounded,
+                title: 'Horizontal',
+                subtitle: 'Rápido · 1 giro',
+                onTap: () => onCaptureModeChanged(SphereCaptureMode.horizontal),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: _ModeOptionChip(
+                selected: !isHorizontal,
+                enabled: !isPlanningCapture,
+                icon: Icons.threesixty_rounded,
+                title: 'Esfera 360°',
+                subtitle: 'Teto e chão',
+                onTap: () => onCaptureModeChanged(SphereCaptureMode.fullSphere),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
         SizedBox(
           width: double.infinity,
           height: 54,
@@ -142,11 +174,18 @@ class SphereCaptureBottomDock extends StatelessWidget {
             onPressed: !hasOrientation || isPlanningCapture
                 ? null
                 : onStartGuided,
-            icon: const Icon(Icons.explore_rounded, size: 22),
+            icon: Icon(
+              isHorizontal
+                  ? Icons.panorama_horizontal_rounded
+                  : Icons.explore_rounded,
+              size: 22,
+            ),
             label: Text(
               !hasOrientation
                   ? 'Calibrando sensores…'
-                  : 'Iniciar captura 360°',
+                  : isHorizontal
+                  ? 'Iniciar giro horizontal'
+                  : 'Iniciar esfera 360°',
               style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
             ),
             style: FilledButton.styleFrom(
@@ -395,6 +434,83 @@ class SphereCaptureBottomDock extends StatelessWidget {
             ),
           ),
       ],
+    );
+  }
+}
+
+class _ModeOptionChip extends StatelessWidget {
+  final bool selected;
+  final bool enabled;
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final VoidCallback onTap;
+
+  const _ModeOptionChip({
+    required this.selected,
+    required this.enabled,
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: enabled ? onTap : null,
+      borderRadius: BorderRadius.circular(14),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 160),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        decoration: BoxDecoration(
+          color: selected ? const Color(0xFF143542) : const Color(0xFF0A1922),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+            color: selected
+                ? const Color(0xFF7DE2D1)
+                : Colors.white.withValues(alpha: 0.12),
+            width: selected ? 1.5 : 1,
+          ),
+        ),
+        child: Row(
+          children: [
+            Icon(
+              icon,
+              size: 20,
+              color: selected ? const Color(0xFF7DE2D1) : Colors.white60,
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    title,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: selected ? Colors.white : Colors.white70,
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  Text(
+                    subtitle,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: selected
+                          ? const Color(0xFF7DE2D1).withValues(alpha: 0.85)
+                          : Colors.white38,
+                      fontSize: 11.5,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

@@ -178,6 +178,12 @@ class _SessionGalleryScreenState extends State<SessionGalleryScreen> {
                                 '$displayedPanorama#${state.imageRevision}',
                               ),
                               image: FileImage(File(displayedPanorama)),
+                              maxElevationDegrees: session.isHorizontalPanorama
+                                  ? 18
+                                  : 75,
+                              initialZoom: session.isHorizontalPanorama
+                                  ? 1.8
+                                  : 1,
                             ),
                           ),
                         ),
@@ -216,6 +222,11 @@ class _SessionGalleryScreenState extends State<SessionGalleryScreen> {
                                       '${displayedPanorama!}#${state.imageRevision}',
                                     ),
                                     image: FileImage(File(displayedPanorama)),
+                                    maxElevationDegrees:
+                                        session.isHorizontalPanorama ? 18 : 75,
+                                    initialZoom: session.isHorizontalPanorama
+                                        ? 1.8
+                                        : 1,
                                   ),
                                 ),
                               ),

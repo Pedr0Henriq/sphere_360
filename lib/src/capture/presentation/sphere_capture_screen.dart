@@ -28,6 +28,7 @@ class SphereCaptureScreen extends StatefulWidget {
   final SphereCameraOption? cameraOption;
   final SphereCaptureStabilityConfig stabilityConfig;
   final bool visualValidationEnabled;
+  final SphereCaptureMode initialCaptureMode;
 
   const SphereCaptureScreen({
     super.key,
@@ -38,6 +39,7 @@ class SphereCaptureScreen extends StatefulWidget {
     this.cameraOption,
     this.stabilityConfig = const SphereCaptureStabilityConfig(),
     this.visualValidationEnabled = kDebugMode,
+    this.initialCaptureMode = SphereCaptureMode.horizontal,
   });
 
   @override
@@ -75,6 +77,7 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
   bool _visualValidationInProgress = false;
 
   String _capturePlanId = 'fov';
+  late SphereCaptureMode _captureMode;
   String? _finishingMessage;
   String? _error;
   SphereVisualValidationReport? _visualValidationReport;
@@ -83,6 +86,7 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
   @override
   void initState() {
     super.initState();
+    _captureMode = widget.initialCaptureMode;
     _tracker = SphereGuidedCaptureTracker(
       stabilityConfig: widget.stabilityConfig,
     );
@@ -221,6 +225,7 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
       backend: _cameraBackend,
       angularToleranceDegrees: widget.stabilityConfig.angularToleranceDegrees,
       useGuided16: _configuredPlan == 'guided16',
+      mode: _captureMode,
     );
     if (!mounted) return;
 
@@ -485,6 +490,8 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
       return SphereCaptureCameraStatusView(error: _error);
     }
     return SphereCaptureWorkspace(
+      captureMode: _captureMode,
+      onCaptureModeChanged: (mode) => setState(() => _captureMode = mode),
       guide: _guide,
       orientation: _orientation,
       activeTarget: _activeTarget,

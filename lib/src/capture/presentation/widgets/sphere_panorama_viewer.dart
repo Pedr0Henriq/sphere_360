@@ -8,9 +8,16 @@ import 'package:flutter/material.dart';
 /// seja contínua. Esta primeira versão não faz reprojeção perspective; ela é
 /// adequada para inspeção do panorama gerado localmente.
 class SpherePanoramaViewer extends StatefulWidget {
-  const SpherePanoramaViewer({required this.image, super.key});
+  const SpherePanoramaViewer({
+    required this.image,
+    this.maxElevationDegrees = 75,
+    this.initialZoom = 1,
+    super.key,
+  });
 
   final ImageProvider image;
+  final double maxElevationDegrees;
+  final double initialZoom;
 
   @override
   State<SpherePanoramaViewer> createState() => _SpherePanoramaViewerState();
@@ -19,11 +26,17 @@ class SpherePanoramaViewer extends StatefulWidget {
 class _SpherePanoramaViewerState extends State<SpherePanoramaViewer> {
   double _heading = 0;
   double _elevation = 0;
-  double _zoom = 1;
+  late double _zoom;
   double _startHeading = 0;
   double _startElevation = 0;
   double _startZoom = 1;
   Offset _startFocalPoint = Offset.zero;
+
+  @override
+  void initState() {
+    super.initState();
+    _zoom = widget.initialZoom.clamp(1.0, 3.0).toDouble();
+  }
 
   void _startGesture(ScaleStartDetails details) {
     _startHeading = _heading;
@@ -36,13 +49,13 @@ class _SpherePanoramaViewerState extends State<SpherePanoramaViewer> {
     final safeWidth = math.max(size.width, 1);
     final safeHeight = math.max(size.height, 1);
     final delta = details.focalPoint - _startFocalPoint;
+    final minZoom = widget.initialZoom.clamp(1.0, 3.0).toDouble();
     setState(() {
       _heading = _startHeading - delta.dx / safeWidth * 360;
-      _elevation = (_startElevation +
-              delta.dy / safeHeight * 120)
-          .clamp(-75, 75)
+      _elevation = (_startElevation + delta.dy / safeHeight * 120)
+          .clamp(-widget.maxElevationDegrees, widget.maxElevationDegrees)
           .toDouble();
-      _zoom = (_startZoom * details.scale).clamp(1, 3).toDouble();
+      _zoom = (_startZoom * details.scale).clamp(minZoom, 3.5).toDouble();
     });
   }
 
@@ -61,7 +74,7 @@ class _SpherePanoramaViewerState extends State<SpherePanoramaViewer> {
             onPressed: () => setState(() {
               _heading = 0;
               _elevation = 0;
-              _zoom = 1;
+              _zoom = widget.initialZoom.clamp(1.0, 3.0).toDouble();
             }),
           ),
         ],

@@ -8,12 +8,14 @@ import '../../guidance/sphere_capture_guide.dart';
 import '../../guidance/sphere_capture_stability.dart';
 import '../../guidance/sphere_guided_capture_tracker.dart';
 import '../../models/sphere_capture_session.dart';
+import '../../planning/sphere_capture_plan_runner.dart';
 import 'sphere_coverage_panel.dart';
 import 'sphere_incremental_preview.dart';
 
 /// Canvas de captura 360° com prévia incremental, mira circular animada,
 /// alvos projetados, pílula de instrução e painel de cobertura.
 class SphereCaptureOverlay extends StatelessWidget {
+  final SphereCaptureMode captureMode;
   final SphereCaptureGuide? guide;
   final SphereOrientation? orientation;
   final SphereCaptureTarget? activeTarget;
@@ -26,6 +28,7 @@ class SphereCaptureOverlay extends StatelessWidget {
 
   const SphereCaptureOverlay({
     super.key,
+    required this.captureMode,
     required this.guide,
     required this.orientation,
     required this.activeTarget,
@@ -165,7 +168,7 @@ class SphereCaptureOverlay extends StatelessWidget {
               ),
 
             if (currentGuide == null && !isPlanningCapture)
-              const _PreStartHeroHint(),
+              _PreStartHeroHint(mode: captureMode),
 
             if (currentGuide != null) ...[
               _buildReticle(
@@ -418,10 +421,13 @@ class SphereCaptureOverlay extends StatelessWidget {
 }
 
 class _PreStartHeroHint extends StatelessWidget {
-  const _PreStartHeroHint();
+  final SphereCaptureMode mode;
+
+  const _PreStartHeroHint({required this.mode});
 
   @override
   Widget build(BuildContext context) {
+    final isHorizontal = mode == SphereCaptureMode.horizontal;
     return Center(
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 32),
@@ -439,17 +445,21 @@ class _PreStartHeroHint extends StatelessWidget {
                   width: 1.5,
                 ),
               ),
-              child: const Icon(
-                Icons.threesixty_rounded,
+              child: Icon(
+                isHorizontal
+                    ? Icons.panorama_horizontal_rounded
+                    : Icons.threesixty_rounded,
                 size: 42,
-                color: Color(0xFF7DE2D1),
+                color: const Color(0xFF7DE2D1),
               ),
             ),
             const SizedBox(height: 20),
-            const Text(
-              'Pronto para captura 360°',
+            Text(
+              isHorizontal
+                  ? 'Captura rápida horizontal'
+                  : 'Captura esfera completa 360°',
               textAlign: TextAlign.center,
-              style: TextStyle(
+              style: const TextStyle(
                 color: Colors.white,
                 fontSize: 20,
                 fontWeight: FontWeight.w700,
@@ -458,7 +468,9 @@ class _PreStartHeroHint extends StatelessWidget {
             ),
             const SizedBox(height: 8),
             Text(
-              'Mantenha o celular na vertical, perto do corpo, e gire no mesmo eixo seguindo os alvos.',
+              isHorizontal
+                  ? 'Faça um único giro horizontal devagar. Você pode finalizar antes se quiser apenas um trecho.'
+                  : 'Mantenha o celular na vertical, perto do corpo, e gire no mesmo eixo seguindo todos os alvos.',
               textAlign: TextAlign.center,
               style: TextStyle(
                 color: Colors.white.withValues(alpha: 0.68),

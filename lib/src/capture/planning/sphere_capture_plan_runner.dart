@@ -8,6 +8,16 @@ import '../guidance/sphere_capture_guide.dart';
 import 'camera_geometry.dart';
 import 'spherical_capture_planner.dart';
 
+/// Modo de cobertura escolhido pelo usuário antes de iniciar a captura.
+enum SphereCaptureMode {
+  /// Um único giro horizontal 360° (ou parcial, encerrando antes), rápido e
+  /// sem necessidade de capturar teto e chão.
+  horizontal,
+
+  /// Esfera 360° × 180° completa (horizontal, teto e chão).
+  fullSphere,
+}
+
 class ComputedCaptureTarget {
   final String id;
   final double heading;
@@ -64,6 +74,7 @@ class CapturePlanRequest {
   final double angularToleranceDegrees;
   final double initialHeading;
   final bool useGuided16;
+  final SphereCaptureMode mode;
 
   const CapturePlanRequest({
     required this.horizontalFov,
@@ -71,6 +82,7 @@ class CapturePlanRequest {
     required this.angularToleranceDegrees,
     required this.initialHeading,
     required this.useGuided16,
+    this.mode = SphereCaptureMode.fullSphere,
   });
 }
 
@@ -135,6 +147,7 @@ Future<PreparedCaptureGuide?> prepareGuidedCapturePlan({
   required SphereCameraBackend? backend,
   required double angularToleranceDegrees,
   required bool useGuided16,
+  SphereCaptureMode mode = SphereCaptureMode.fullSphere,
 }) async {
   final geometry = resolveEffectivePortraitFov(optics, backend: backend);
   final horizontalFov = geometry.horizontalFovDegrees;
@@ -148,14 +161,17 @@ Future<PreparedCaptureGuide?> prepareGuidedCapturePlan({
       angularToleranceDegrees: angularToleranceDegrees,
       initialHeading: direction.heading,
       useGuided16: useGuided16,
+      mode: mode,
     ),
   );
   if (computed == null) return null;
 
   final guide = computed.toGuide();
-  final infoMessage =
-      computed.nominalCoveragePercent != null &&
-          computed.robustCoveragePercent != null
+  final infoMessage = mode == SphereCaptureMode.horizontal
+      ? 'Modo rápido: ${guide.targets.length} fotos na horizontal '
+            '(você pode finalizar antes para capturar só um trecho).'
+      : computed.nominalCoveragePercent != null &&
+            computed.robustCoveragePercent != null
       ? 'Plano otimizado: ${guide.targets.length} fotos, '
             'cobertura estimada de '
             '${computed.nominalCoveragePercent!.toStringAsFixed(1)}% '
@@ -194,6 +210,26 @@ ComputedCapturePlan? computeCapturePlanInIsolate(CapturePlanRequest request) {
   final angularToleranceDegrees = request.angularToleranceDegrees;
   final initialHeading = request.initialHeading;
   final useGuided16 = request.useGuided16;
+
+  if (request.mode == SphereCaptureMode.horizontal) {
+    final effectiveStep = (horizontalFov * 0.75).clamp(20.0, 90.0);
+    final count = (360.0 / effectiveStep).ceil().clamp(6, 14);
+    final planId = 'horizontal_$count';
+    return ComputedCapturePlan(
+      planId: planId,
+      useGuided16: false,
+      initialHeading: initialHeading,
+      targets: [
+        for (var i = 0; i < count; i++)
+          ComputedCaptureTarget(
+            id: '${planId}_$i',
+            heading: ((initialHeading + i * 360.0 / count) % 360 + 360) % 360,
+            elevation: 0,
+            sourcePlanId: planId,
+          ),
+      ],
+    );
+  }
 
   if (!useGuided16) {
     return ComputedCapturePlan(

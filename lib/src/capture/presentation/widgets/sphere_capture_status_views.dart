@@ -7,12 +7,15 @@ import '../../coverage/sphere_capture_coverage_report.dart';
 import '../../guidance/sphere_capture_guide.dart';
 import '../../guidance/sphere_capture_stability.dart';
 import '../../models/sphere_capture_session.dart';
+import '../../planning/sphere_capture_plan_runner.dart';
 import '../../validation/sphere_capture_visual_validation.dart';
 import 'sphere_capture_bottom_dock.dart';
 import 'sphere_capture_overlay.dart';
 
 /// Corpo principal da tela de captura (overlay 360° + barra inferior).
 class SphereCaptureWorkspace extends StatelessWidget {
+  final SphereCaptureMode captureMode;
+  final ValueChanged<SphereCaptureMode> onCaptureModeChanged;
   final SphereCaptureGuide? guide;
   final SphereOrientation? orientation;
   final SphereCaptureTarget? activeTarget;
@@ -36,6 +39,8 @@ class SphereCaptureWorkspace extends StatelessWidget {
 
   const SphereCaptureWorkspace({
     super.key,
+    required this.captureMode,
+    required this.onCaptureModeChanged,
     required this.guide,
     required this.orientation,
     required this.activeTarget,
@@ -64,6 +69,7 @@ class SphereCaptureWorkspace extends StatelessWidget {
       children: [
         Expanded(
           child: SphereCaptureOverlay(
+            captureMode: captureMode,
             guide: guide,
             orientation: orientation,
             activeTarget: activeTarget,
@@ -76,6 +82,8 @@ class SphereCaptureWorkspace extends StatelessWidget {
           ),
         ),
         SphereCaptureBottomDock(
+          captureMode: captureMode,
+          onCaptureModeChanged: onCaptureModeChanged,
           guide: guide,
           hasOrientation: orientation != null,
           orientationError: orientationError,

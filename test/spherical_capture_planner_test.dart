@@ -276,4 +276,23 @@ void main() {
     final unchanged = sensor43Portrait.croppedToAspect(3 / 4);
     expect(unchanged.horizontalFovDegrees, closeTo(52.0, 1.0));
   });
+
+  test('modo horizontal gera anel único rápido adaptado ao FOV', () {
+    final plan = computeCapturePlanInIsolate(
+      const CapturePlanRequest(
+        horizontalFov: 60.0,
+        verticalFov: 75.0,
+        angularToleranceDegrees: 5.0,
+        initialHeading: 90.0,
+        useGuided16: true,
+        mode: SphereCaptureMode.horizontal,
+      ),
+    );
+
+    expect(plan, isNotNull);
+    expect(plan!.planId, 'horizontal_8');
+    expect(plan.targets.length, 8);
+    expect(plan.targets.every((t) => t.elevation == 0), isTrue);
+    expect(plan.targets.first.heading, closeTo(90.0, 1e-6));
+  });
 }

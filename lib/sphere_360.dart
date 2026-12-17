@@ -38,5 +38,6 @@ export 'src/capture/validation/sphere_capture_visual_validation.dart';
 export 'src/capture/optimization/sphere_capture_optimizer.dart';
 export 'src/capture/optimization/sphere_capture_plan_adapter.dart';
 export 'src/capture/planning/camera_geometry.dart';
+export 'src/capture/planning/sphere_capture_plan_runner.dart';
 export 'src/capture/planning/spherical_capture_planner.dart';
 export 'src/capture/planning/spherical_capture_validation.dart';
