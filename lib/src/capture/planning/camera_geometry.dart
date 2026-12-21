@@ -6,8 +6,8 @@ class CameraGeometry {
   const CameraGeometry({
     required this.horizontalFovDegrees,
     required this.verticalFovDegrees,
-  })  : assert(horizontalFovDegrees > 0 && horizontalFovDegrees < 180),
-        assert(verticalFovDegrees > 0 && verticalFovDegrees < 180);
+  }) : assert(horizontalFovDegrees > 0 && horizontalFovDegrees < 180),
+       assert(verticalFovDegrees > 0 && verticalFovDegrees < 180);
 
   final double horizontalFovDegrees;
   final double verticalFovDegrees;
@@ -184,12 +184,43 @@ class SphericalCoverageValidator {
   }
 
   List<int> coverageMaskFor(SphereOrientation orientation) {
+    final norm = math.sqrt(
+      orientation.w * orientation.w +
+          orientation.x * orientation.x +
+          orientation.y * orientation.y +
+          orientation.z * orientation.z,
+    );
+    if (norm < 1e-12) throw StateError('Quaternion inválido.');
+    // Conjugado normalizado (mundo -> câmera) convertido em matriz 3x3 uma vez.
+    final qw = orientation.w / norm;
+    final qx = -orientation.x / norm;
+    final qy = -orientation.y / norm;
+    final qz = -orientation.z / norm;
+
+    final r00 = 1 - 2 * (qy * qy + qz * qz);
+    final r01 = 2 * (qx * qy - qw * qz);
+    final r02 = 2 * (qx * qz + qw * qy);
+    final r10 = 2 * (qx * qy + qw * qz);
+    final r11 = 1 - 2 * (qx * qx + qz * qz);
+    final r12 = 2 * (qy * qz - qw * qx);
+    final r20 = 2 * (qx * qz - qw * qy);
+    final r21 = 2 * (qy * qz + qw * qx);
+    final r22 = 1 - 2 * (qx * qx + qy * qy);
+
+    final tanH = geometry.horizontalHalfTangent;
+    final tanV = geometry.verticalHalfTangent;
+    final dirs = samples.directions;
     final mask = <int>[];
-    for (var index = 0; index < samples.directions.length; index++) {
-      if (geometry.containsGlobalDirection(
-        samples.directions[index],
-        orientation,
-      )) {
+
+    for (var index = 0; index < dirs.length; index++) {
+      final d = dirs[index];
+      final lz = r20 * d.x + r21 * d.y + r22 * d.z;
+      if (lz >= -1e-9) continue;
+      final invDepth = -1.0 / lz;
+      final lx = (r00 * d.x + r01 * d.y + r02 * d.z) * invDepth;
+      if (lx.abs() > tanH) continue;
+      final ly = (r10 * d.x + r11 * d.y + r12 * d.z) * invDepth;
+      if (ly.abs() <= tanV) {
         mask.add(index);
       }
     }

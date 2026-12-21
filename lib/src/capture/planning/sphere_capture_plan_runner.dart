@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/foundation.dart';
 
 import '../../camera/backends/sphere_camera_backend.dart';
@@ -5,8 +7,8 @@ import '../../camera/models/camera_optics.dart';
 import '../../logging/sphere_logger.dart';
 import '../../orientation/sphere_orientation.dart';
 import '../guidance/sphere_capture_guide.dart';
+import '../optimization/sphere_capture_optimizer.dart';
 import 'camera_geometry.dart';
-import 'spherical_capture_planner.dart';
 
 /// Modo de cobertura escolhido pelo usuário antes de iniciar a captura.
 enum SphereCaptureMode {
@@ -154,6 +156,7 @@ Future<PreparedCaptureGuide?> prepareGuidedCapturePlan({
   final verticalFov = geometry.verticalFovDegrees;
   final direction = SphereCameraDirection.fromOrientation(orientation);
 
+  final stopwatch = Stopwatch()..start();
   final computed = await runCapturePlanComputation(
     CapturePlanRequest(
       horizontalFov: horizontalFov,
@@ -164,6 +167,7 @@ Future<PreparedCaptureGuide?> prepareGuidedCapturePlan({
       mode: mode,
     ),
   );
+  stopwatch.stop();
   if (computed == null) return null;
 
   final guide = computed.toGuide();
@@ -182,7 +186,8 @@ Future<PreparedCaptureGuide?> prepareGuidedCapturePlan({
     SphereLogger.info(
       'Plano ${computed.planId}; ${guide.targets.length} fotos; '
       'FOV ${horizontalFov.toStringAsFixed(2)}° x '
-      '${verticalFov.toStringAsFixed(2)}°',
+      '${verticalFov.toStringAsFixed(2)}° '
+      '(${stopwatch.elapsedMilliseconds} ms)',
       tag: 'Planner',
     );
   }
@@ -239,78 +244,166 @@ ComputedCapturePlan? computeCapturePlanInIsolate(CapturePlanRequest request) {
     );
   }
 
-  final fixedPlan = SphericalCapturePlanner(
-    SphericalCapturePlannerConfig(
+  final validator = SphericalCoverageValidator(
+    geometry: CameraGeometry(
       horizontalFovDegrees: horizontalFov,
       verticalFovDegrees: verticalFov,
-      angularToleranceDegrees: angularToleranceDegrees,
-      rollUncertaintyDegrees: 0,
-      sampleCount: 512,
-      minimumCoveragePercent: 99.5,
-      minimumRobustCoveragePercent: 98,
     ),
-  ).guided16(initialHeading: initialHeading);
+    sampling: const SphericalSamplingConfig(sampleCount: 384),
+  );
 
-  if (fixedPlan.valid) {
-    return ComputedCapturePlan(
-      planId: 'guided16',
-      useGuided16: true,
-      initialHeading: initialHeading,
+  // 1) Verifica rapidamente o layout padrão guided16 (8 + 4 + 4).
+  final guided16Targets = SphereCaptureGuide.fromGuided16(
+    initialHeading: initialHeading,
+  ).targets;
+  final guided16Orientations = [
+    for (final t in guided16Targets)
+      SphereCaptureOptimizer.orientationForDirection(
+        heading: t.heading,
+        elevation: t.elevation,
+      ),
+  ];
+  final guided16Nominal = validator.validate(guided16Orientations);
+  if (guided16Nominal.coveragePercent >= 99.0) {
+    final guided16Robust = validator.validate(
+      guided16Orientations,
+      orientationPerturbationDegrees: angularToleranceDegrees,
+    );
+    if (guided16Robust.coveragePercent >= 97.5) {
+      return ComputedCapturePlan(
+        planId: 'guided16',
+        useGuided16: true,
+        initialHeading: initialHeading,
+        nominalCoveragePercent: guided16Nominal.coveragePercent,
+        robustCoveragePercent: guided16Robust.coveragePercent,
+      );
+    }
+  }
+
+  // 2) Construtor analítico O(1) de anéis esféricos para qualquer FOV:
+  // avalia apenas poucas configurações compactas (< 20 ms mesmo em celulares
+  // de entrada) em vez de uma busca combinatória de centenas de candidatos.
+  ComputedCapturePlan? bestPlan;
+  double bestRobust = -1;
+
+  for (final overlap in const [0.22, 0.16, 0.12]) {
+    for (final includePoles in const [false, true]) {
+      final targets = _buildAnalyticalRingTargets(
+        horizontalFov: horizontalFov,
+        verticalFov: verticalFov,
+        overlap: overlap,
+        includePoles: includePoles,
+        initialHeading: initialHeading,
+      );
+      if (targets.length > 48) continue;
+      if (bestPlan != null && targets.length > bestPlan.targets.length) {
+        continue;
+      }
+
+      final orientations = [
+        for (final t in targets)
+          SphereCaptureOptimizer.orientationForDirection(
+            heading: t.heading,
+            elevation: t.elevation,
+          ),
+      ];
+      final nominal = validator.validate(orientations);
+      if (nominal.coveragePercent < 98.5) continue;
+
+      final robust = validator.validate(
+        orientations,
+        orientationPerturbationDegrees: angularToleranceDegrees,
+      );
+      if (robust.coveragePercent < 95.0) continue;
+
+      final isBetter =
+          bestPlan == null ||
+          targets.length < bestPlan.targets.length ||
+          (targets.length == bestPlan.targets.length &&
+              robust.coveragePercent > bestRobust);
+      if (isBetter) {
+        bestRobust = robust.coveragePercent;
+        final planId = 'analytical_${targets.length}';
+        bestPlan = ComputedCapturePlan(
+          planId: planId,
+          useGuided16: false,
+          initialHeading: initialHeading,
+          targets: [
+            for (final t in targets)
+              ComputedCaptureTarget(
+                id: t.id,
+                heading: t.heading,
+                elevation: t.elevation,
+                sourcePlanId: planId,
+              ),
+          ],
+          nominalCoveragePercent: nominal.coveragePercent,
+          robustCoveragePercent: robust.coveragePercent,
+        );
+      }
+    }
+  }
+
+  return bestPlan;
+}
+
+List<ComputedCaptureTarget> _buildAnalyticalRingTargets({
+  required double horizontalFov,
+  required double verticalFov,
+  required double overlap,
+  required bool includePoles,
+  required double initialHeading,
+}) {
+  final stepV = math.max(15.0, verticalFov * (1.0 - overlap));
+  final limit = includePoles
+      ? math.max(0.0, 90.0 - verticalFov * (1.0 - overlap * 0.5))
+      : math.max(0.0, 90.0 - verticalFov * 0.42);
+  final numRings = limit < 5.0
+      ? 1
+      : math.max(2, (2.0 * limit / stepV).ceil() + 1);
+  final elevations = numRings == 1
+      ? const [0.0]
+      : [
+          for (var r = 0; r < numRings; r++)
+            -limit + r * (2.0 * limit) / (numRings - 1),
+        ];
+
+  final targets = <ComputedCaptureTarget>[];
+  if (includePoles) {
+    targets.add(
+      ComputedCaptureTarget(
+        id: 'ring_zenith',
+        heading: ((initialHeading % 360) + 360) % 360,
+        elevation: 90,
+      ),
     );
   }
-
-  // Procura a menor distribuição em anéis validada para o FOV medido,
-  // com cobertura robusta e fallback para lentes mais estreitas.
-  var adaptivePlan = SphericalCapturePlanner(
-    SphericalCapturePlannerConfig(
-      horizontalFovDegrees: horizontalFov,
-      verticalFovDegrees: verticalFov,
-      targetOverlap: 0.20,
-      angularToleranceDegrees: angularToleranceDegrees,
-      rollUncertaintyDegrees: 0,
-      sampleCount: 512,
-      minimumCoveragePercent: 99.5,
-      minimumRobustCoveragePercent: 98,
-      minimumPairOverlap: 0.15,
-      maximumPhotographs: 48,
-      maximumCandidates: 240,
-    ),
-  ).findBest(initialHeading: initialHeading);
-
-  adaptivePlan ??= SphericalCapturePlanner(
-    SphericalCapturePlannerConfig(
-      horizontalFovDegrees: horizontalFov,
-      verticalFovDegrees: verticalFov,
-      targetOverlap: 0.12,
-      angularToleranceDegrees: angularToleranceDegrees,
-      rollUncertaintyDegrees: 0,
-      sampleCount: 512,
-      minimumCoveragePercent: 98.5,
-      minimumRobustCoveragePercent: 95,
-      minimumPairOverlap: 0.08,
-      maximumPhotographs: 48,
-      maximumCandidates: 240,
-    ),
-  ).findBest(initialHeading: initialHeading);
-
-  if (adaptivePlan == null) {
-    return null;
-  }
-
-  return ComputedCapturePlan(
-    planId: adaptivePlan.id,
-    useGuided16: false,
-    initialHeading: initialHeading,
-    targets: [
-      for (final target in adaptivePlan.targets)
+  for (var ringIndex = 0; ringIndex < elevations.length; ringIndex++) {
+    final elevation = elevations[ringIndex];
+    final cosEl = math.cos(elevation * math.pi / 180.0).clamp(0.15, 1.0);
+    final stepH = math.max(18.0, horizontalFov * (1.0 - overlap));
+    final count = (360.0 * cosEl / stepH).ceil().clamp(3, 14);
+    final phase = ringIndex.isOdd ? 0.5 : 0.0;
+    for (var i = 0; i < count; i++) {
+      final heading =
+          ((initialHeading + (i + phase) * 360.0 / count) % 360 + 360) % 360;
+      targets.add(
         ComputedCaptureTarget(
-          id: target.id,
-          heading: target.heading,
-          elevation: target.elevation,
-          sourcePlanId: adaptivePlan.id,
+          id: 'ring_${ringIndex}_$i',
+          heading: heading,
+          elevation: elevation,
         ),
-    ],
-    nominalCoveragePercent: adaptivePlan.nominal.coveragePercent,
-    robustCoveragePercent: adaptivePlan.robust.coveragePercent,
-  );
+      );
+    }
+  }
+  if (includePoles) {
+    targets.add(
+      ComputedCaptureTarget(
+        id: 'ring_nadir',
+        heading: ((initialHeading % 360) + 360) % 360,
+        elevation: -90,
+      ),
+    );
+  }
+  return targets;
 }

@@ -500,6 +500,7 @@ class SphericalCapturePlanner {
     double initialHeading,
     List<List<SphericalCaptureTargetPlan>> output,
   ) {
+    if (output.length >= config.maximumCandidates) return;
     if (index == options.length) {
       final total = 2 + counts.fold<int>(0, (sum, value) => sum + value);
       if (total > config.maximumPhotographs) return;
@@ -525,6 +526,7 @@ class SphericalCapturePlanner {
       return;
     }
     for (final option in options[index]) {
+      if (output.length >= config.maximumCandidates) return;
       _enumerateCounts(
         elevations,
         options,

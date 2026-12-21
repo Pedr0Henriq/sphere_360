@@ -295,4 +295,37 @@ void main() {
     expect(plan.targets.every((t) => t.elevation == 0), isTrue);
     expect(plan.targets.first.heading, closeTo(90.0, 1e-6));
   });
+
+  test('planejador analítico resolve lente estreita (Moto G8) rapidamente', () {
+    final sw = Stopwatch()..start();
+    final narrow = computeCapturePlanInIsolate(
+      const CapturePlanRequest(
+        horizontalFov: 52.0,
+        verticalFov: 65.0,
+        angularToleranceDegrees: 5.0,
+        initialHeading: 0.0,
+        useGuided16: true,
+        mode: SphereCaptureMode.fullSphere,
+      ),
+    );
+    final veryNarrow = computeCapturePlanInIsolate(
+      const CapturePlanRequest(
+        horizontalFov: 39.5,
+        verticalFov: 65.0,
+        angularToleranceDegrees: 5.0,
+        initialHeading: 0.0,
+        useGuided16: true,
+        mode: SphereCaptureMode.fullSphere,
+      ),
+    );
+    sw.stop();
+
+    expect(narrow, isNotNull);
+    expect(narrow!.targets.length, inInclusiveRange(16, 48));
+    expect(narrow.nominalCoveragePercent!, greaterThanOrEqualTo(98.5));
+    expect(veryNarrow, isNotNull);
+    expect(veryNarrow!.targets.length, inInclusiveRange(20, 48));
+    expect(veryNarrow.nominalCoveragePercent!, greaterThanOrEqualTo(98.5));
+    expect(sw.elapsedMilliseconds, lessThan(500));
+  });
 }
