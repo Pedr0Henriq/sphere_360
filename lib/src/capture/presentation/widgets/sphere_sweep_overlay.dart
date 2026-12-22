@@ -3,12 +3,16 @@ import 'package:flutter/material.dart';
 import '../../../orientation/sphere_orientation.dart';
 import '../../guidance/sphere_capture_guide.dart';
 import '../../guidance/sphere_sweep_capture_tracker.dart';
+import '../../planning/sphere_capture_plan_runner.dart';
 
-/// Overlay ao vivo de varredura contínua ("modo vídeo" sobre o eixo horizontal):
-/// exibe o preview real da câmera, linha de horizonte nivelada, barra de
-/// cobertura 0°–360° e feedback de velocidade/inclinação — sem bolinhas de alvo.
+/// Overlay ao vivo de varredura contínua ("modo vídeo"):
+/// - No modo `horizontal`, exibe preview da câmera, linha de horizonte nivelada
+///   e barra de cobertura 0°–360°.
+/// - No modo `fullSphere`, exibe preview da câmera e minimapa 2D da esfera
+///   pintado em tempo real conforme você varre horizonte, teto e chão.
 class SphereSweepOverlay extends StatelessWidget {
   final Widget cameraPreview;
+  final SphereCaptureMode mode;
   final bool isRecording;
   final SphereOrientation? orientation;
   final SphereSweepCaptureTracker? tracker;
@@ -18,6 +22,7 @@ class SphereSweepOverlay extends StatelessWidget {
   const SphereSweepOverlay({
     super.key,
     required this.cameraPreview,
+    required this.mode,
     required this.isRecording,
     required this.orientation,
     required this.tracker,
@@ -27,31 +32,46 @@ class SphereSweepOverlay extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isFullSphere = mode == SphereCaptureMode.fullSphere;
     final direction = orientation == null
         ? null
         : SphereCameraDirection.fromOrientation(orientation!);
     final elevation = direction?.elevation ?? 0.0;
     final heading = direction?.heading ?? 0.0;
     final isLevel = elevation.abs() <= 15.0;
+    final coveragePercent = ((tracker?.coverageFraction ?? 0.0) * 100).round();
     final coverageDegrees = (tracker?.coveredDegrees ?? 0.0).round();
-    final buckets = tracker?.coverageBuckets ?? const <bool>[];
 
     final (IconData icon, String message, Color accent) = !isRecording
         ? (
             Icons.videocam_rounded,
-            'Aponte na horizontal e toque para gravar o giro',
+            isFullSphere
+                ? 'Toque para gravar a esfera 360° (horizonte, teto e chão)'
+                : 'Aponte na horizontal e toque para gravar o giro',
             const Color(0xFF7DE2D1),
           )
         : switch (feedback) {
             SphereSweepFeedback.complete => (
                 Icons.check_circle_rounded,
-                '360° completo! Toque em Parar para gerar',
+                isFullSphere
+                    ? 'Esfera completa! Toque em Concluir'
+                    : '360° completo! Toque em Concluir',
                 const Color(0xFF34D399),
               ),
             SphereSweepFeedback.tooFast => (
                 Icons.speed_rounded,
                 'Gire mais devagar',
                 const Color(0xFFFBBF24),
+              ),
+            SphereSweepFeedback.sweepUpper => (
+                Icons.arrow_upward_rounded,
+                'Agora incline para cima (teto)',
+                const Color(0xFF7DE2D1),
+              ),
+            SphereSweepFeedback.sweepLower => (
+                Icons.arrow_downward_rounded,
+                'Agora incline para baixo (chão)',
+                const Color(0xFF7DE2D1),
               ),
             SphereSweepFeedback.tiltDown => (
                 Icons.arrow_downward_rounded,
@@ -85,18 +105,17 @@ class SphereSweepOverlay extends StatelessWidget {
           ),
         ),
 
-        // Linha de horizonte + indicador de nível vertical no centro.
-        IgnorePointer(
-          child: Center(
-            child: _HorizonLevelGuide(
-              elevationDegrees: elevation,
-              isLevel: isLevel,
-              isRecording: isRecording,
+        if (!isFullSphere)
+          IgnorePointer(
+            child: Center(
+              child: _HorizonLevelGuide(
+                elevationDegrees: elevation,
+                isLevel: isLevel,
+                isRecording: isRecording,
+              ),
             ),
           ),
-        ),
 
-        // HUD superior: badge REC, cobertura 360° e instrução.
         Positioned(
           top: 14,
           left: 16,
@@ -112,7 +131,7 @@ class SphereSweepOverlay extends StatelessWidget {
                       vertical: 8,
                     ),
                     decoration: BoxDecoration(
-                      color: const Color(0xFF07151D).withValues(alpha: 0.82),
+                      color: const Color(0xFF07151D).withValues(alpha: 0.84),
                       borderRadius: BorderRadius.circular(18),
                       border: Border.all(
                         color: Colors.white.withValues(alpha: 0.14),
@@ -132,9 +151,9 @@ class SphereSweepOverlay extends StatelessWidget {
                               ),
                             ),
                             const SizedBox(width: 8),
-                            const Text(
-                              'VARREDURA',
-                              style: TextStyle(
+                            Text(
+                              isFullSphere ? 'ESFERA 360°' : 'VARREDURA',
+                              style: const TextStyle(
                                 color: Colors.white,
                                 fontSize: 12,
                                 fontWeight: FontWeight.w800,
@@ -143,7 +162,9 @@ class SphereSweepOverlay extends StatelessWidget {
                             ),
                             const Spacer(),
                             Text(
-                              '$coverageDegrees° / 360°  ·  $capturedCount frames',
+                              isFullSphere
+                                  ? '$coveragePercent%  ·  $capturedCount frames'
+                                  : '$coverageDegrees° / 360°  ·  $capturedCount frames',
                               style: const TextStyle(
                                 color: Color(0xFF7DE2D1),
                                 fontSize: 12.5,
@@ -154,16 +175,34 @@ class SphereSweepOverlay extends StatelessWidget {
                           ],
                         ),
                         const SizedBox(height: 8),
-                        SizedBox(
-                          height: 10,
-                          width: double.infinity,
-                          child: CustomPaint(
-                            painter: _SweepStripPainter(
-                              buckets: buckets,
-                              currentHeadingDegrees: heading,
+                        if (isFullSphere)
+                          SizedBox(
+                            height: 64,
+                            width: double.infinity,
+                            child: CustomPaint(
+                              painter: _SphereCoverageMapPainter(
+                                grid:
+                                    tracker?.sphereCoverageGrid ??
+                                    const <bool>[],
+                                cols: SphereSweepCaptureTracker.sphereGridCols,
+                                rows: SphereSweepCaptureTracker.sphereGridRows,
+                                currentHeadingDegrees: heading,
+                                currentElevationDegrees: elevation,
+                              ),
+                            ),
+                          )
+                        else
+                          SizedBox(
+                            height: 10,
+                            width: double.infinity,
+                            child: CustomPaint(
+                              painter: _SweepStripPainter(
+                                buckets:
+                                    tracker?.coverageBuckets ?? const <bool>[],
+                                currentHeadingDegrees: heading,
+                              ),
                             ),
                           ),
-                        ),
                       ],
                     ),
                   ),
@@ -234,13 +273,11 @@ class _HorizonLevelGuide extends StatelessWidget {
       child: Stack(
         alignment: Alignment.center,
         children: [
-          // Linha de referência fixa no horizonte.
           Container(
             height: 1.5,
             margin: const EdgeInsets.symmetric(horizontal: 28),
             color: Colors.white.withValues(alpha: 0.35),
           ),
-          // Barra móvel de inclinação atual.
           Transform.translate(
             offset: Offset(0, dy),
             child: AnimatedContainer(
@@ -273,11 +310,10 @@ class _SweepStripPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    final bgRect = RRect.fromRectAndRadius(
-      Offset.zero & size,
-      const Radius.circular(5),
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(Offset.zero & size, const Radius.circular(5)),
+      Paint()..color = const Color(0xFF1A3544),
     );
-    canvas.drawRRect(bgRect, Paint()..color = const Color(0xFF1A3544));
 
     if (buckets.isNotEmpty) {
       final segWidth = size.width / buckets.length;
@@ -310,4 +346,72 @@ class _SweepStripPainter extends CustomPainter {
   bool shouldRepaint(covariant _SweepStripPainter oldDelegate) =>
       oldDelegate.currentHeadingDegrees != currentHeadingDegrees ||
       oldDelegate.buckets != buckets;
+}
+
+class _SphereCoverageMapPainter extends CustomPainter {
+  final List<bool> grid;
+  final int cols;
+  final int rows;
+  final double currentHeadingDegrees;
+  final double currentElevationDegrees;
+
+  const _SphereCoverageMapPainter({
+    required this.grid,
+    required this.cols,
+    required this.rows,
+    required this.currentHeadingDegrees,
+    required this.currentElevationDegrees,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final clip = RRect.fromRectAndRadius(
+      Offset.zero & size,
+      const Radius.circular(8),
+    );
+    canvas.save();
+    canvas.clipRRect(clip);
+    canvas.drawRect(Offset.zero & size, Paint()..color = const Color(0xFF1A3544));
+
+    // Linha sutil do horizonte no meio do minimapa.
+    canvas.drawLine(
+      Offset(0, size.height / 2),
+      Offset(size.width, size.height / 2),
+      Paint()
+        ..color = Colors.white.withValues(alpha: 0.18)
+        ..strokeWidth = 1,
+    );
+
+    if (grid.length == cols * rows) {
+      final cellW = size.width / cols;
+      final cellH = size.height / rows;
+      final fillPaint = Paint()..color = const Color(0xFF34D399).withValues(alpha: 0.85);
+      for (var r = 0; r < rows; r++) {
+        for (var c = 0; c < cols; c++) {
+          if (!grid[r * cols + c]) continue;
+          canvas.drawRect(
+            Rect.fromLTWH(c * cellW, r * cellH, cellW + 0.5, cellH + 0.5),
+            fillPaint,
+          );
+        }
+      }
+    }
+
+    final normH = ((currentHeadingDegrees % 360) + 360) % 360;
+    final cx = (normH / 360.0) * size.width;
+    final cy = ((90.0 - currentElevationDegrees.clamp(-90.0, 90.0)) / 180.0) * size.height;
+    canvas.drawCircle(
+      Offset(cx, cy),
+      5.5,
+      Paint()..color = Colors.white.withValues(alpha: 0.35),
+    );
+    canvas.drawCircle(Offset(cx, cy), 3.2, Paint()..color = Colors.white);
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(covariant _SphereCoverageMapPainter oldDelegate) =>
+      oldDelegate.currentHeadingDegrees != currentHeadingDegrees ||
+      oldDelegate.currentElevationDegrees != currentElevationDegrees ||
+      oldDelegate.grid != grid;
 }

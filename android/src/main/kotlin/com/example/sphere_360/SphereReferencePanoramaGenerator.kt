@@ -72,14 +72,18 @@ internal class SphereReferencePanoramaGenerator {
             }
         }
 
-        val lowW = 1024
-        val lowH = 512
-        val low = frames.map { project(it, lowW, lowH) }
-        val labels = seamLabels(low, lowW, lowH)
-        val gains = exposureGains(low, frames.size)
+        val useCompactLow = frames.size > 20
+        val lowW = if (useCompactLow) 512 else 1024
+        val lowH = if (useCompactLow) 256 else 512
+        val (labels, gains) = computeSeamLabelsAndGains(frames, lowW, lowH)
         val width = 4096
         val height = 2048
-        val seamBand = computeSeamBand(labels, lowW, lowH, radius = 6)
+        val seamBand = computeSeamBand(
+            labels,
+            lowW,
+            lowH,
+            radius = if (useCompactLow) 3 else 6,
+        )
         val feathered = composeHigh(frames, labels, gains, width, height, lowW, lowH, seamBand = seamBand)
 
         val pdiBitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
@@ -138,6 +142,21 @@ internal class SphereReferencePanoramaGenerator {
             "coveragePercent" to coverage, "reportPath" to reportFile.path,
             "warnings" to listOf("DpSeamFinder COLOR_GRAD exato do OpenCV não está incluído; labels usam ICM determinístico compatível com a especificação de referência."),
         )
+    }
+
+    /**
+     * Mantém as projeções em baixa resolução isoladas neste escopo para que a
+     * memória seja liberada pelo GC antes de alocar o buffer 4K em composeHigh().
+     */
+    private fun computeSeamLabelsAndGains(
+        frames: List<Frame>,
+        lowW: Int,
+        lowH: Int,
+    ): Pair<IntArray, DoubleArray> {
+        val low = frames.map { project(it, lowW, lowH) }
+        val labels = seamLabels(low, lowW, lowH)
+        val gains = exposureGains(low, frames.size)
+        return labels to gains
     }
 
     private fun poseReport(

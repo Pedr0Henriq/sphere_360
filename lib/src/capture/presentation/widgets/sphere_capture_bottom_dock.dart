@@ -180,24 +180,17 @@ class SphereCaptureBottomDock extends StatelessWidget {
             onPressed: !hasOrientation || isPlanningCapture
                 ? null
                 : onStartGuided,
-            icon: Icon(
-              isHorizontal
-                  ? Icons.fiber_manual_record_rounded
-                  : Icons.explore_rounded,
-              size: 22,
-            ),
+            icon: const Icon(Icons.fiber_manual_record_rounded, size: 22),
             label: Text(
               !hasOrientation
                   ? 'Calibrando sensores…'
                   : isHorizontal
-                  ? 'Gravar giro contínuo'
-                  : 'Iniciar esfera 360°',
+                  ? 'Gravar giro horizontal'
+                  : 'Gravar esfera 360°',
               style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
             ),
             style: FilledButton.styleFrom(
-              backgroundColor: isHorizontal
-                  ? const Color(0xFFD93848)
-                  : const Color(0xFF087E8B),
+              backgroundColor: const Color(0xFFD93848),
               foregroundColor: Colors.white,
               disabledBackgroundColor: const Color(0xFF1B3A47),
               disabledForegroundColor: Colors.white54,
@@ -232,7 +225,7 @@ class SphereCaptureBottomDock extends StatelessWidget {
 
   Widget _buildSweepActiveControls() {
     final progress = sweepCoverageFraction.clamp(0.0, 1.0);
-    final isFull = progress >= 0.97;
+    final isFull = progress >= 0.999;
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [

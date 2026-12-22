@@ -48,8 +48,6 @@ class SphereCaptureScreen extends StatefulWidget {
 }
 
 class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
-  static const String _configuredPlan = 'guided16';
-
   final String _sessionId = SphereSessionStore.generateSessionId();
   final DateTime _sessionCreatedAt = DateTime.now();
   final SphereCaptureFinalizer _finalizer = const SphereCaptureFinalizer();
@@ -78,7 +76,6 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
   bool _isCapturing = false;
   bool _isReverting = false;
   bool _isFinishing = false;
-  bool _isPlanningCapture = false;
   bool _visualValidationInProgress = false;
 
   String _capturePlanId = 'fov';
@@ -207,25 +204,8 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
   }
 
   Future<void> _startGuidedCapture() async {
-    if (_isPlanningCapture || _isSweeping) return;
-    if (_captureMode == SphereCaptureMode.horizontal) {
-      _startContinuousSweep();
-      return;
-    }
-    setState(() => _isPlanningCapture = true);
-    try {
-      await _prepareGuidedCapture();
-    } catch (error, stackTrace) {
-      SphereLogger.error(
-        'Erro ao preparar captura guiada',
-        error: error,
-        stackTrace: stackTrace,
-        tag: 'Planner',
-      );
-      _showMessage('Erro ao calcular alvos da captura: $error');
-    } finally {
-      if (mounted) setState(() => _isPlanningCapture = false);
-    }
+    if (_isSweeping) return;
+    _startContinuousSweep();
   }
 
   void _startContinuousSweep() {
@@ -248,70 +228,27 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
 
     final sweep = SphereSweepCaptureTracker(
       horizontalFovDegrees: horizontalFov,
+      verticalFovDegrees: verticalFov,
+      mode: _captureMode,
     );
     setState(() {
       _captureHorizontalFov = horizontalFov;
       _captureVerticalFov = verticalFov;
-      _capturePlanId = 'horizontal_sweep';
+      _capturePlanId = _captureMode == SphereCaptureMode.fullSphere
+          ? 'sphere_sweep'
+          : 'horizontal_sweep';
       _sweepTracker = sweep;
       _sweepFeedback = SphereSweepFeedback.ready;
       _isSweeping = true;
     });
     SphereLogger.info(
-      'Varredura contínua iniciada (FOV '
-      '${horizontalFov.toStringAsFixed(1)}° x '
+      'Varredura contínua (${_captureMode.name}) iniciada '
+      '(FOV ${horizontalFov.toStringAsFixed(1)}° x '
       '${verticalFov.toStringAsFixed(1)}°, passo '
       '${sweep.stepDegrees.toStringAsFixed(1)}°)',
       tag: 'Sweep',
     );
     _capturePhoto(pose: orientation);
-  }
-
-  Future<void> _prepareGuidedCapture() async {
-    final orientation = _orientation;
-    final optics = _cameraOptics;
-    if (orientation == null || _frames.isNotEmpty) return;
-
-    if (optics == null ||
-        optics.estimatedHorizontalFovDeg == null ||
-        optics.estimatedVerticalFovDeg == null) {
-      _showMessage('Não foi possível obter a calibração da câmera.');
-      return;
-    }
-
-    if (MediaQuery.orientationOf(context) != Orientation.portrait) {
-      _showMessage('Utilize o celular na vertical para esta captura.');
-      return;
-    }
-
-    final prepared = await prepareGuidedCapturePlan(
-      orientation: orientation,
-      optics: optics,
-      backend: _cameraBackend,
-      angularToleranceDegrees: widget.stabilityConfig.angularToleranceDegrees,
-      useGuided16: _configuredPlan == 'guided16',
-      mode: _captureMode,
-    );
-    if (!mounted) return;
-
-    if (prepared == null) {
-      _showMessage(
-        'Não encontrei um plano completo de até 48 fotos para esta lente. '
-        'Tente usar a ultrawide.',
-      );
-      return;
-    }
-
-    if (prepared.infoMessage != null) _showMessage(prepared.infoMessage!);
-    _tracker.resetAlignment(clearCooldown: true);
-    setState(() {
-      _captureHorizontalFov = prepared.horizontalFov;
-      _captureVerticalFov = prepared.verticalFov;
-      _guide = prepared.guide;
-      _activeTarget = prepared.initialTarget;
-      _capturePlanId = prepared.planId;
-      _captureReadiness = SphereCaptureReadiness.misaligned;
-    });
   }
 
   Future<void> _capturePhoto({
@@ -352,8 +289,7 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
         if (_isSweeping && _sweepTracker != null) {
           final poseForSweep = capturedFrame.orientation ?? pose;
           if (poseForSweep != null) {
-            final dir = SphereCameraDirection.fromOrientation(poseForSweep);
-            _sweepTracker!.markCaptured(dir.heading);
+            _sweepTracker!.markCapturedOrientation(poseForSweep);
             if (_sweepTracker!.isComplete) {
               _sweepFeedback = SphereSweepFeedback.complete;
             }
@@ -551,7 +487,7 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
       appBar: SphereCaptureAppBar(
         subtitle: lensSubtitle,
         hasFrames: _frames.isNotEmpty,
-        canCancel: !_isFinishing && !_isPlanningCapture,
+        canCancel: !_isFinishing,
         canFinish: canFinish,
         onCancel: _cancelCapture,
         onFinish: _completeCapture,
@@ -559,12 +495,6 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
       body: Stack(
         children: [
           _buildBody(),
-          if (_isPlanningCapture)
-            const SphereCaptureLoadingOverlay(
-              title: 'Preparando captura 360°',
-              subtitle:
-                  'Calculando campo de visão e distribuindo os alvos ideais para esta câmera…',
-            ),
           if (_isFinishing)
             SphereCaptureLoadingOverlay(
               title: _finishingMessage ?? 'Finalizando captura…',
@@ -604,7 +534,7 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
       readiness: _captureReadiness,
       stabilityConfig: widget.stabilityConfig,
       orientationError: _orientationError,
-      isPlanningCapture: _isPlanningCapture,
+      isPlanningCapture: false,
       isCapturing: _isCapturing,
       isReverting: _isReverting,
       isFinishing: _isFinishing,
