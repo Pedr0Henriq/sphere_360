@@ -13,6 +13,7 @@ import '../coverage/sphere_capture_coverage_report.dart';
 import '../guidance/sphere_capture_guide.dart';
 import '../guidance/sphere_capture_stability.dart';
 import '../guidance/sphere_guided_capture_tracker.dart';
+import '../guidance/sphere_sweep_capture_tracker.dart';
 import '../models/sphere_capture_session.dart';
 import '../planning/sphere_capture_plan_runner.dart';
 import '../services/sphere_capture_finalizer.dart';
@@ -55,6 +56,10 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
   final List<SphereCapturedFrame> _frames = [];
 
   late final SphereGuidedCaptureTracker _tracker;
+  SphereSweepCaptureTracker? _sweepTracker;
+  SphereSweepFeedback _sweepFeedback = SphereSweepFeedback.ready;
+  bool _isSweeping = false;
+  bool _finishAfterCapture = false;
   SphereCameraBackend? _cameraBackend;
   StreamSubscription<SphereOrientation>? _orientationSubscription;
 
@@ -166,6 +171,23 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
   }
 
   void _processGuidedCapture(SphereOrientation orientation) {
+    if (_isSweeping && _sweepTracker != null) {
+      final eval = _sweepTracker!.evaluate(
+        orientation: orientation,
+        isBusy: _isCapturing || _isReverting || _isFinishing,
+      );
+      _sweepFeedback = eval.feedback;
+      if (eval.shouldCapture) {
+        _capturePhoto(pose: orientation);
+      } else if (eval.feedback == SphereSweepFeedback.complete &&
+          _frames.length >= 4 &&
+          !_isCapturing &&
+          !_isFinishing) {
+        unawaited(_completeCapture());
+      }
+      return;
+    }
+
     final evaluation = _tracker.evaluate(
       orientation: orientation,
       guide: _guide,
@@ -185,7 +207,11 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
   }
 
   Future<void> _startGuidedCapture() async {
-    if (_isPlanningCapture) return;
+    if (_isPlanningCapture || _isSweeping) return;
+    if (_captureMode == SphereCaptureMode.horizontal) {
+      _startContinuousSweep();
+      return;
+    }
     setState(() => _isPlanningCapture = true);
     try {
       await _prepareGuidedCapture();
@@ -200,6 +226,45 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
     } finally {
       if (mounted) setState(() => _isPlanningCapture = false);
     }
+  }
+
+  void _startContinuousSweep() {
+    final orientation = _orientation;
+    if (orientation == null || _frames.isNotEmpty) return;
+
+    final optics = _cameraOptics;
+    double horizontalFov = 56.28;
+    double verticalFov = 70.98;
+    if (optics != null &&
+        optics.estimatedHorizontalFovDeg != null &&
+        optics.estimatedVerticalFovDeg != null) {
+      final geometry = resolveEffectivePortraitFov(
+        optics,
+        backend: _cameraBackend,
+      );
+      horizontalFov = geometry.horizontalFovDegrees;
+      verticalFov = geometry.verticalFovDegrees;
+    }
+
+    final sweep = SphereSweepCaptureTracker(
+      horizontalFovDegrees: horizontalFov,
+    );
+    setState(() {
+      _captureHorizontalFov = horizontalFov;
+      _captureVerticalFov = verticalFov;
+      _capturePlanId = 'horizontal_sweep';
+      _sweepTracker = sweep;
+      _sweepFeedback = SphereSweepFeedback.ready;
+      _isSweeping = true;
+    });
+    SphereLogger.info(
+      'Varredura contínua iniciada (FOV '
+      '${horizontalFov.toStringAsFixed(1)}° x '
+      '${verticalFov.toStringAsFixed(1)}°, passo '
+      '${sweep.stepDegrees.toStringAsFixed(1)}°)',
+      tag: 'Sweep',
+    );
+    _capturePhoto(pose: orientation);
   }
 
   Future<void> _prepareGuidedCapture() async {
@@ -284,6 +349,16 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
       if (!mounted) return;
       setState(() {
         _frames.add(capturedFrame);
+        if (_isSweeping && _sweepTracker != null) {
+          final poseForSweep = capturedFrame.orientation ?? pose;
+          if (poseForSweep != null) {
+            final dir = SphereCameraDirection.fromOrientation(poseForSweep);
+            _sweepTracker!.markCaptured(dir.heading);
+            if (_sweepTracker!.isComplete) {
+              _sweepFeedback = SphereSweepFeedback.complete;
+            }
+          }
+        }
         if (target != null && _guide != null) {
           _guide!.markCaptured(target.id);
           final currentOrientation = _orientation ?? pose;
@@ -314,7 +389,10 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
         setState(() => _coverageReport = report);
       }
 
-      if (widget.visualValidationEnabled && kDebugMode && _frames.length > 1) {
+      if (!_isSweeping &&
+          widget.visualValidationEnabled &&
+          kDebugMode &&
+          _frames.length > 1) {
         unawaited(_runVisualValidation());
       }
     } catch (error, stackTrace) {
@@ -328,6 +406,10 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
     } finally {
       _tracker.resetAlignment();
       if (mounted) setState(() => _isCapturing = false);
+      if (_finishAfterCapture && mounted) {
+        _finishAfterCapture = false;
+        unawaited(_completeCapture());
+      }
     }
   }
 
@@ -400,8 +482,16 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
   }
 
   Future<void> _completeCapture() async {
-    if (_frames.isEmpty || _isCapturing || _isFinishing) return;
+    if (_frames.isEmpty || _isFinishing) return;
+    if (_isCapturing) {
+      setState(() {
+        _isSweeping = false;
+        _finishAfterCapture = true;
+      });
+      return;
+    }
     setState(() {
+      _isSweeping = false;
       _isFinishing = true;
       _finishingMessage = 'Salvando a sessão…';
     });
@@ -489,9 +579,16 @@ class _SphereCaptureScreenState extends State<SphereCaptureScreen> {
     if (_isLoading || _cameraBackend == null || _error != null) {
       return SphereCaptureCameraStatusView(error: _error);
     }
+    final preview = _cameraBackend?.isInitialized == true
+        ? _cameraBackend!.buildPreview(screenQuarterTurns: 0)
+        : null;
     return SphereCaptureWorkspace(
       captureMode: _captureMode,
       onCaptureModeChanged: (mode) => setState(() => _captureMode = mode),
+      cameraPreview: preview,
+      isSweeping: _isSweeping,
+      sweepTracker: _sweepTracker,
+      sweepFeedback: _sweepFeedback,
       guide: _guide,
       orientation: _orientation,
       activeTarget: _activeTarget,

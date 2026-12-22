@@ -6,16 +6,22 @@ import '../../../orientation/sphere_orientation.dart';
 import '../../coverage/sphere_capture_coverage_report.dart';
 import '../../guidance/sphere_capture_guide.dart';
 import '../../guidance/sphere_capture_stability.dart';
+import '../../guidance/sphere_sweep_capture_tracker.dart';
 import '../../models/sphere_capture_session.dart';
 import '../../planning/sphere_capture_plan_runner.dart';
 import '../../validation/sphere_capture_visual_validation.dart';
 import 'sphere_capture_bottom_dock.dart';
 import 'sphere_capture_overlay.dart';
+import 'sphere_sweep_overlay.dart';
 
 /// Corpo principal da tela de captura (overlay 360° + barra inferior).
 class SphereCaptureWorkspace extends StatelessWidget {
   final SphereCaptureMode captureMode;
   final ValueChanged<SphereCaptureMode> onCaptureModeChanged;
+  final Widget? cameraPreview;
+  final bool isSweeping;
+  final SphereSweepCaptureTracker? sweepTracker;
+  final SphereSweepFeedback sweepFeedback;
   final SphereCaptureGuide? guide;
   final SphereOrientation? orientation;
   final SphereCaptureTarget? activeTarget;
@@ -41,6 +47,10 @@ class SphereCaptureWorkspace extends StatelessWidget {
     super.key,
     required this.captureMode,
     required this.onCaptureModeChanged,
+    this.cameraPreview,
+    this.isSweeping = false,
+    this.sweepTracker,
+    this.sweepFeedback = SphereSweepFeedback.ready,
     required this.guide,
     required this.orientation,
     required this.activeTarget,
@@ -65,26 +75,39 @@ class SphereCaptureWorkspace extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final showSweepView =
+        captureMode == SphereCaptureMode.horizontal && cameraPreview != null;
     return Column(
       children: [
         Expanded(
-          child: SphereCaptureOverlay(
-            captureMode: captureMode,
-            guide: guide,
-            orientation: orientation,
-            activeTarget: activeTarget,
-            frames: frames,
-            horizontalFov: horizontalFov,
-            verticalFov: verticalFov,
-            readiness: readiness,
-            stabilityConfig: stabilityConfig,
-            isPlanningCapture: isPlanningCapture,
-          ),
+          child: showSweepView
+              ? SphereSweepOverlay(
+                  cameraPreview: cameraPreview!,
+                  isRecording: isSweeping,
+                  orientation: orientation,
+                  tracker: sweepTracker,
+                  feedback: sweepFeedback,
+                  capturedCount: frames.length,
+                )
+              : SphereCaptureOverlay(
+                  captureMode: captureMode,
+                  guide: guide,
+                  orientation: orientation,
+                  activeTarget: activeTarget,
+                  frames: frames,
+                  horizontalFov: horizontalFov,
+                  verticalFov: verticalFov,
+                  readiness: readiness,
+                  stabilityConfig: stabilityConfig,
+                  isPlanningCapture: isPlanningCapture,
+                ),
         ),
         SphereCaptureBottomDock(
           captureMode: captureMode,
           onCaptureModeChanged: onCaptureModeChanged,
           guide: guide,
+          isSweeping: isSweeping,
+          sweepCoverageFraction: sweepTracker?.coverageFraction ?? 0,
           hasOrientation: orientation != null,
           orientationError: orientationError,
           capturedCount: frames.length,

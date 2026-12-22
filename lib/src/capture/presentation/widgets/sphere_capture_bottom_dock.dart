@@ -11,6 +11,8 @@ class SphereCaptureBottomDock extends StatelessWidget {
   final SphereCaptureMode captureMode;
   final ValueChanged<SphereCaptureMode> onCaptureModeChanged;
   final SphereCaptureGuide? guide;
+  final bool isSweeping;
+  final double sweepCoverageFraction;
   final bool hasOrientation;
   final String? orientationError;
   final int capturedCount;
@@ -31,6 +33,8 @@ class SphereCaptureBottomDock extends StatelessWidget {
     required this.captureMode,
     required this.onCaptureModeChanged,
     required this.guide,
+    this.isSweeping = false,
+    this.sweepCoverageFraction = 0,
     required this.hasOrientation,
     required this.orientationError,
     required this.capturedCount,
@@ -73,7 +77,9 @@ class SphereCaptureBottomDock extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             children: [
               if (orientationError != null) _buildSensorErrorBanner(),
-              if (currentGuide == null)
+              if (isSweeping)
+                _buildSweepActiveControls()
+              else if (currentGuide == null)
                 _buildPreStartControls()
               else ...[
                 ClipRRect(
@@ -147,9 +153,9 @@ class SphereCaptureBottomDock extends StatelessWidget {
               child: _ModeOptionChip(
                 selected: isHorizontal,
                 enabled: !isPlanningCapture,
-                icon: Icons.panorama_horizontal_rounded,
-                title: 'Horizontal',
-                subtitle: 'Rápido · 1 giro',
+                icon: Icons.videocam_rounded,
+                title: 'Vídeo 360°',
+                subtitle: 'Giro contínuo',
                 onTap: () => onCaptureModeChanged(SphereCaptureMode.horizontal),
               ),
             ),
@@ -176,7 +182,7 @@ class SphereCaptureBottomDock extends StatelessWidget {
                 : onStartGuided,
             icon: Icon(
               isHorizontal
-                  ? Icons.panorama_horizontal_rounded
+                  ? Icons.fiber_manual_record_rounded
                   : Icons.explore_rounded,
               size: 22,
             ),
@@ -184,12 +190,14 @@ class SphereCaptureBottomDock extends StatelessWidget {
               !hasOrientation
                   ? 'Calibrando sensores…'
                   : isHorizontal
-                  ? 'Iniciar giro horizontal'
+                  ? 'Gravar giro contínuo'
                   : 'Iniciar esfera 360°',
               style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
             ),
             style: FilledButton.styleFrom(
-              backgroundColor: const Color(0xFF087E8B),
+              backgroundColor: isHorizontal
+                  ? const Color(0xFFD93848)
+                  : const Color(0xFF087E8B),
               foregroundColor: Colors.white,
               disabledBackgroundColor: const Color(0xFF1B3A47),
               disabledForegroundColor: Colors.white54,
@@ -218,6 +226,56 @@ class SphereCaptureBottomDock extends StatelessWidget {
             ),
           ),
         ],
+      ],
+    );
+  }
+
+  Widget _buildSweepActiveControls() {
+    final progress = sweepCoverageFraction.clamp(0.0, 1.0);
+    final isFull = progress >= 0.97;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        ClipRRect(
+          borderRadius: BorderRadius.circular(4),
+          child: LinearProgressIndicator(
+            value: progress,
+            minHeight: 5,
+            backgroundColor: const Color(0xFF1C3644),
+            valueColor: AlwaysStoppedAnimation<Color>(
+              isFull ? const Color(0xFF34D399) : const Color(0xFF7DE2D1),
+            ),
+          ),
+        ),
+        const SizedBox(height: 14),
+        SizedBox(
+          width: double.infinity,
+          height: 54,
+          child: FilledButton.icon(
+            onPressed: capturedCount == 0 || isFinishing ? null : onComplete,
+            icon: Icon(
+              isFull ? Icons.check_circle_rounded : Icons.stop_rounded,
+              size: 24,
+            ),
+            label: Text(
+              isFull
+                  ? 'Concluir panorama 360°'
+                  : 'Parar e gerar ($capturedCount frames)',
+              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+            ),
+            style: FilledButton.styleFrom(
+              backgroundColor: isFull
+                  ? const Color(0xFF34D399)
+                  : const Color(0xFFD93848),
+              foregroundColor: isFull ? const Color(0xFF07151D) : Colors.white,
+              disabledBackgroundColor: const Color(0xFF1B3A47),
+              disabledForegroundColor: Colors.white54,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(16),
+              ),
+            ),
+          ),
+        ),
       ],
     );
   }
