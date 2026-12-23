@@ -184,11 +184,9 @@ class SphereGuidedCaptureTracker {
     final deltaNanos = current.timestampNanos - previous.timestampNanos;
     if (deltaNanos <= 0 || deltaNanos > 300000000) return null;
 
-    final dot =
-        previous.w * current.w +
-        previous.x * current.x +
-        previous.y * current.y +
-        previous.z * current.z;
+    final p = _normalize(previous);
+    final c = _normalize(current);
+    final dot = p.w * c.w + p.x * c.x + p.y * c.y + p.z * c.z;
     final normalizedDot = dot.abs().clamp(0.0, 1.0).toDouble();
     final angleDegrees = 2 * math.acos(normalizedDot) * 180 / math.pi;
     return angleDegrees / (deltaNanos / 1000000000.0);
@@ -213,6 +211,15 @@ class SphereGuidedCaptureTracker {
           value.y * value.y +
           value.z * value.z,
     );
+    if (norm < 1e-12) {
+      return SphereOrientation(
+        w: 1,
+        x: 0,
+        y: 0,
+        z: 0,
+        timestampNanos: value.timestampNanos,
+      );
+    }
     return SphereOrientation(
       w: value.w / norm,
       x: value.x / norm,

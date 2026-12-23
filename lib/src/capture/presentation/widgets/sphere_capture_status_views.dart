@@ -75,7 +75,7 @@ class SphereCaptureWorkspace extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final showSweepView = cameraPreview != null;
+    final showSweepView = isSweeping && cameraPreview != null;
     return Column(
       children: [
         Expanded(
@@ -90,6 +90,7 @@ class SphereCaptureWorkspace extends StatelessWidget {
                   capturedCount: frames.length,
                 )
               : SphereCaptureOverlay(
+                  cameraPreview: cameraPreview,
                   captureMode: captureMode,
                   guide: guide,
                   orientation: orientation,

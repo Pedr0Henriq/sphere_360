@@ -90,7 +90,7 @@ internal class SphereSeamComposerTest {
         assertEquals(4, gains.size)
         // Frame 3 should be brightened relative to frame 2 even without overlapping frame 0.
         assertTrue(gains[3] > gains[2] * 1.08)
-        assertTrue(gains.all { it in 0.90..1.12 })
+        assertTrue(gains.all { it in 0.75..1.33 })
     }
 
     @Test

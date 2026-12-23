@@ -15,9 +15,11 @@ internal class RotationStreamHandler(
     private val sensorManager =
         context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
 
+    // Prioriza GAME_ROTATION_VECTOR (giroscópio + acelerômetro, sem magnetômetro)
+    // para evitar saltos e distorções magnéticas em ambientes internos.
     private val rotationSensor: Sensor? =
-        sensorManager.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
-            ?: sensorManager.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
+        sensorManager.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
+            ?: sensorManager.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
             ?: sensorManager.getDefaultSensor(Sensor.TYPE_GEOMAGNETIC_ROTATION_VECTOR)
 
     private val gyroscopeSensor =

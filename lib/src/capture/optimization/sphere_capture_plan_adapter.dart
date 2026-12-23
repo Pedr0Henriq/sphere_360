@@ -42,10 +42,7 @@ class SphereCapturePlanAdapter {
       referenceOrientation,
     );
     final headingDelta = reference.heading;
-    final canonicalReference = SphereCaptureOptimizer.orientationForDirection(
-      heading: reference.heading,
-      elevation: reference.elevation,
-    );
+    final yaw = _globalHeadingRotation(headingDelta);
 
     return List.unmodifiable([
       for (final target in plan.targets)
@@ -54,13 +51,7 @@ class SphereCapturePlanAdapter {
           sourcePlanId: target.id,
           heading: _normalizeHeading(target.heading + headingDelta),
           elevation: target.elevation,
-          orientation: _multiply(
-            _multiply(
-              referenceOrientation,
-              _inverse(canonicalReference),
-            ),
-            target.orientation,
-          ),
+          orientation: _multiply(yaw, target.orientation),
           rollToleranceDegrees: rollToleranceDegrees,
         ),
     ]);
@@ -106,16 +97,6 @@ class SphereCapturePlanAdapter {
       y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
       z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
       timestampNanos: b.timestampNanos,
-    );
-  }
-
-  static SphereOrientation _inverse(SphereOrientation value) {
-    return SphereOrientation(
-      w: value.w,
-      x: -value.x,
-      y: -value.y,
-      z: -value.z,
-      timestampNanos: value.timestampNanos,
     );
   }
 }

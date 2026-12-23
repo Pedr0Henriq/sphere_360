@@ -24,6 +24,22 @@ void main() {
     expect(right.elevation, closeTo(0, 0.0001));
   });
 
+  test('orientationForDirection mantém câmera em pé em todos os azimutes', () {
+    for (final heading in [0.0, 90.0, 180.0, 270.0]) {
+      final q = SphereCaptureOptimizer.orientationForDirection(
+        heading: heading,
+        elevation: 0,
+      );
+      final dir = SphereCameraDirection.fromOrientation(q);
+      expect(dir.heading, closeTo(heading, 0.001));
+      expect(dir.elevation, closeTo(0, 0.001));
+      // Componente Z do eixo +Y local da câmera rotacionado para o mundo:
+      // 2*(y*z + w*x) -> deve ser +1.0 (câmera vertical, sem roll espúrio).
+      final upZ = 2 * (q.y * q.z + q.w * q.x);
+      expect(upZ, closeTo(1.0, 0.001));
+    }
+  });
+
   SphereCaptureOptimizer createOptimizer() {
     return SphereCaptureOptimizer(
       horizontalFov: 79.10,

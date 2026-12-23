@@ -144,8 +144,8 @@ final class SpherePanoramaGenerator {
       overlaps[p] = UInt8(min(255, count * 64))
     }
 
-    let lonCos = (0..<width).map { cos(2.0 * Double.pi * (Double($0) + 0.5) / Double(width) - Double.pi) }
-    let lonSin = (0..<width).map { sin(2.0 * Double.pi * (Double($0) + 0.5) / Double(width) - Double.pi) }
+    let lonCos = (0..<width).map { cos(Double.pi - 2.0 * Double.pi * (Double($0) + 0.5) / Double(width)) }
+    let lonSin = (0..<width).map { sin(Double.pi - 2.0 * Double.pi * (Double($0) + 0.5) / Double(width)) }
     let latCos = (0..<height).map { cos(Double.pi / 2.0 - Double.pi * (Double($0) + 0.5) / Double(height)) }
     let latSin = (0..<height).map { sin(Double.pi / 2.0 - Double.pi * (Double($0) + 0.5) / Double(height)) }
 
@@ -177,10 +177,10 @@ final class SpherePanoramaGenerator {
           let effectiveW = w * gate
           if effectiveW > 0 {
             let inv = 1.0 - effectiveW
-            let r = min(255, max(0, Int(Float((primary >> 16) & 255) * inv + Float((secondary >> 16) & 255) * effectiveW)))
-            let g = min(255, max(0, Int(Float((primary >> 8) & 255) * inv + Float((secondary >> 8) & 255) * effectiveW)))
-            let b = min(255, max(0, Int(Float(primary & 255) * inv + Float(secondary & 255) * effectiveW)))
-            finalColor = UInt32((r << 16) | (g << 8) | b)
+            let rLin = Self.srgbToLinear[Int((primary >> 16) & 255)] * inv + Self.srgbToLinear[Int((secondary >> 16) & 255)] * effectiveW
+            let gLin = Self.srgbToLinear[Int((primary >> 8) & 255)] * inv + Self.srgbToLinear[Int((secondary >> 8) & 255)] * effectiveW
+            let bLin = Self.srgbToLinear[Int(primary & 255)] * inv + Self.srgbToLinear[Int(secondary & 255)] * effectiveW
+            finalColor = (Self.linearToSrgbByte(rLin) << 16) | (Self.linearToSrgbByte(gLin) << 8) | Self.linearToSrgbByte(bLin)
           }
         }
         output[outRow + x] = finalColor
@@ -275,7 +275,7 @@ final class SpherePanoramaGenerator {
       }
     }
     let median = logGains.sorted()[count / 2]
-    return logGains.map { min(1.12, max(0.90, exp($0 - median))) }
+    return logGains.map { min(1.33, max(0.75, exp($0 - median))) }
   }
 
   func computeCoarseSeamLabels(_ projections: [Projection], width: Int, height: Int) -> [Int] {
@@ -575,10 +575,12 @@ final class SpherePanoramaGenerator {
         let second = projections[j]
         var values: [Double] = []
         for p in stride(from: 0, to: first.valid.count, by: 7) where first.valid[p] != 0 && second.valid[p] != 0 {
-          let a = max(1.0, luma(first.pixels[p]))
-          let b = max(1.0, luma(second.pixels[p]))
-          if (30.0...210.0).contains(a) && (30.0...210.0).contains(b) {
-            values.append(log(a / b))
+          let aSrgb = luma(first.pixels[p])
+          let bSrgb = luma(second.pixels[p])
+          if (25.0...225.0).contains(aSrgb) && (25.0...225.0).contains(bSrgb) {
+            let aLin = max(1e-5, linearLuma(first.pixels[p]))
+            let bLin = max(1e-5, linearLuma(second.pixels[p]))
+            values.append(log(aLin / bLin))
           }
         }
         if values.count >= 32 {
@@ -596,19 +598,30 @@ final class SpherePanoramaGenerator {
 
   private func makeIntrinsics(calibration: [String: Any]?, imageURL: URL, width: Int, height: Int, fovH: Double, fovV: Double) -> Intrinsics {
     guard let values = calibration?["intrinsicCalibration"] as? [NSNumber], values.count >= 4 else {
+      let fy = Double(height) / (2.0 * tan(fovV * .pi / 360.0))
+      let fxFromSession = Double(width) / (2.0 * tan(fovH * .pi / 360.0))
+      let fx = abs(fxFromSession - fy) / max(fy, 1.0) > 0.03 ? fy : fxFromSession
       return Intrinsics(
-        fx: Double(width) / (2.0 * tan(fovH * .pi / 360.0)),
-        fy: Double(height) / (2.0 * tan(fovV * .pi / 360.0)),
+        fx: fx,
+        fy: fy,
         cx: Double(width - 1) / 2.0,
         cy: Double(height - 1) / 2.0
       )
     }
-    var referenceWidth = (calibration?["jpegWidth"] as? NSNumber)?.doubleValue ?? 0
-    var referenceHeight = (calibration?["jpegHeight"] as? NSNumber)?.doubleValue ?? 0
+    var referenceWidth = 0.0
+    var referenceHeight = 0.0
+    if let preCorr = calibration?["preCorrectionActiveArray"] as? [NSNumber], preCorr.count >= 4 {
+      referenceWidth = preCorr[2].doubleValue - preCorr[0].doubleValue
+      referenceHeight = preCorr[3].doubleValue - preCorr[1].doubleValue
+    }
     if referenceWidth <= 0 || referenceHeight <= 0,
        let active = calibration?["activeArray"] as? [NSNumber], active.count >= 4 {
       referenceWidth = active[2].doubleValue - active[0].doubleValue
       referenceHeight = active[3].doubleValue - active[1].doubleValue
+    }
+    if referenceWidth <= 0 || referenceHeight <= 0 {
+      referenceWidth = (calibration?["jpegWidth"] as? NSNumber)?.doubleValue ?? 0
+      referenceHeight = (calibration?["jpegHeight"] as? NSNumber)?.doubleValue ?? 0
     }
     if referenceWidth <= 0 || referenceHeight <= 0 {
       referenceWidth = Double(width)
@@ -646,26 +659,29 @@ final class SpherePanoramaGenerator {
   }
 
   private func loadRaster(_ url: URL) -> Raster? {
-    guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-          let image = CGImageSourceCreateThumbnailAtIndex(
-            source,
-            0,
-            [
-              kCGImageSourceCreateThumbnailFromImageAlways: true,
-              kCGImageSourceCreateThumbnailWithTransform: true,
-            ] as CFDictionary
-          ) else { return nil }
-    let w = image.width, h = image.height, stride = w * 4
-    let pointer = UnsafeMutablePointer<UInt8>.allocate(capacity: h * stride)
-    defer { pointer.deallocate() }
-    guard let ctx = CGContext(
-      data: pointer, width: w, height: h, bitsPerComponent: 8, bytesPerRow: stride,
-      space: CGColorSpaceCreateDeviceRGB(),
-      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
-    ) else { return nil }
-    ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
-    let bytes = Array(UnsafeBufferPointer(start: pointer, count: h * stride))
-    return Raster(width: w, height: h, rgba: bytes)
+    autoreleasepool {
+      guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+            let image = CGImageSourceCreateThumbnailAtIndex(
+              source,
+              0,
+              [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 2048,
+              ] as CFDictionary
+            ) else { return nil }
+      let w = image.width, h = image.height, stride = w * 4
+      let pointer = UnsafeMutablePointer<UInt8>.allocate(capacity: h * stride)
+      defer { pointer.deallocate() }
+      guard let ctx = CGContext(
+        data: pointer, width: w, height: h, bitsPerComponent: 8, bytesPerRow: stride,
+        space: CGColorSpaceCreateDeviceRGB(),
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+      ) else { return nil }
+      ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+      let bytes = Array(UnsafeBufferPointer(start: pointer, count: h * stride))
+      return Raster(width: w, height: h, rgba: bytes)
+    }
   }
 
   private func project(_ frame: Frame, width: Int, height: Int) -> Projection {
@@ -674,8 +690,8 @@ final class SpherePanoramaGenerator {
     var valid = [UInt8](repeating: 0, count: n)
     var score = [Float](repeating: -1, count: n)
     let q = frame.q.conjugate
-    let lonCos = (0..<width).map { cos(2.0 * Double.pi * (Double($0) + 0.5) / Double(width) - Double.pi) }
-    let lonSin = (0..<width).map { sin(2.0 * Double.pi * (Double($0) + 0.5) / Double(width) - Double.pi) }
+    let lonCos = (0..<width).map { cos(Double.pi - 2.0 * Double.pi * (Double($0) + 0.5) / Double(width)) }
+    let lonSin = (0..<width).map { sin(Double.pi - 2.0 * Double.pi * (Double($0) + 0.5) / Double(width)) }
     for y in 0..<height {
       let lat = Double.pi / 2.0 - Double.pi * (Double(y) + 0.5) / Double(height)
       let cl = cos(lat), sl = sin(lat)
@@ -725,11 +741,37 @@ final class SpherePanoramaGenerator {
     return (r << 16) | (g << 8) | bl
   }
 
+  private static let srgbToLinear: [Float] = (0..<256).map { i in
+    let v = Double(i) / 255.0
+    return Float(v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4))
+  }
+
+  private static let linearLutSize = 4096
+  private static let linearToSrgb: [UInt32] = (0...linearLutSize).map { i in
+    let v = Double(i) / Double(linearLutSize)
+    let s = v <= 0.0031308 ? 12.92 * v : 1.055 * pow(v, 1.0 / 2.4) - 0.055
+    return UInt32(min(255, max(0, Int(s * 255.0 + 0.5))))
+  }
+
+  private static func linearToSrgbByte(_ linear: Float) -> UInt32 {
+    let clamped = min(1.0, max(0.0, linear))
+    let idx = min(linearLutSize, max(0, Int(clamped * Float(linearLutSize) + 0.5)))
+    return linearToSrgb[idx]
+  }
+
   private func applyGain(_ c: UInt32, _ gain: Double) -> UInt32 {
-    let r = min(255, Int(Double((c >> 16) & 255) * gain))
-    let g = min(255, Int(Double((c >> 8) & 255) * gain))
-    let b = min(255, Int(Double(c & 255) * gain))
-    return UInt32((r << 16) | (g << 8) | b)
+    if abs(gain - 1.0) < 1e-4 { return c }
+    let g = Float(gain)
+    let r = Self.linearToSrgbByte(Self.srgbToLinear[Int((c >> 16) & 255)] * g)
+    let gr = Self.linearToSrgbByte(Self.srgbToLinear[Int((c >> 8) & 255)] * g)
+    let b = Self.linearToSrgbByte(Self.srgbToLinear[Int(c & 255)] * g)
+    return (r << 16) | (gr << 8) | b
+  }
+
+  private func linearLuma(_ c: UInt32) -> Double {
+    0.2126 * Double(Self.srgbToLinear[Int((c >> 16) & 255)])
+      + 0.7152 * Double(Self.srgbToLinear[Int((c >> 8) & 255)])
+      + 0.0722 * Double(Self.srgbToLinear[Int(c & 255)])
   }
 
   private func luma(_ c: UInt32) -> Double {

@@ -15,6 +15,7 @@ import 'sphere_incremental_preview.dart';
 /// Canvas de captura 360° com prévia incremental, mira circular animada,
 /// alvos projetados, pílula de instrução e painel de cobertura.
 class SphereCaptureOverlay extends StatelessWidget {
+  final Widget? cameraPreview;
   final SphereCaptureMode captureMode;
   final SphereCaptureGuide? guide;
   final SphereOrientation? orientation;
@@ -28,6 +29,7 @@ class SphereCaptureOverlay extends StatelessWidget {
 
   const SphereCaptureOverlay({
     super.key,
+    this.cameraPreview,
     required this.captureMode,
     required this.guide,
     required this.orientation,
@@ -156,6 +158,8 @@ class SphereCaptureOverlay extends StatelessWidget {
           clipBehavior: Clip.hardEdge,
           children: [
             const ColoredBox(color: Color(0xFF050E14)),
+
+            if (cameraPreview != null) Center(child: cameraPreview!),
 
             if (frames.isNotEmpty)
               Positioned.fill(

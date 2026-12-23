@@ -477,35 +477,91 @@ class SphereCaptureOptimizer {
     final dy = math.cos(elevationRadians) * math.cos(headingRadians);
     final dz = math.sin(elevationRadians);
 
-    final dot = -dz;
-    double qw;
-    double qx;
-    double qy;
-    const qz = 0.0;
+    // Base ortonormal da câmera no mundo ENU (eixo óptico = -Z local):
+    // colunas da matriz de rotação R (câmera -> mundo) = [right, up, back],
+    // mantendo o topo da câmera (+Y local) alinhado ao zenite (+Z mundo),
+    // sem roll espúrio dependente do azimute.
+    final horizNorm = math.sqrt(dx * dx + dy * dy);
+    final double rx, ry, rz;
+    final double ux, uy, uz;
+    final double bx = -dx, by = -dy, bz = -dz;
 
-    if (dot < -0.999999) {
-      qw = 0;
-      qx = 1;
-      qy = 0;
+    if (horizNorm > 1e-6) {
+      // right = normalize(forward × worldUp) = normalize((dy, -dx, 0))
+      rx = dy / horizNorm;
+      ry = -dx / horizNorm;
+      rz = 0.0;
+      // up = right × forward
+      ux = ry * dz - rz * dy;
+      uy = rz * dx - rx * dz;
+      uz = rx * dy - ry * dx;
     } else {
-      qw = 1 + dot;
-      qx = dy;
-      qy = -dx;
-      final norm = math.sqrt(qw * qw + qx * qx + qy * qy);
-      qw /= norm;
-      qx /= norm;
-      qy /= norm;
+      // Polos (elevation ≈ ±90°): usa o limite contínuo em heading.
+      final cosH = math.cos(headingRadians);
+      final sinH = math.sin(headingRadians);
+      rx = cosH;
+      ry = -sinH;
+      rz = 0.0;
+      if (dz < 0) {
+        // Nadir (elevation = -90°): forward = (0,0,-1), back = (0,0,+1)
+        ux = sinH;
+        uy = cosH;
+        uz = 0.0;
+      } else {
+        // Zênite (elevation = +90°): forward = (0,0,+1), back = (0,0,-1)
+        ux = -sinH;
+        uy = -cosH;
+        uz = 0.0;
+      }
     }
+
+    // Conversão estável (Shepperd) da matriz de rotação 3x3 [right, up, back]
+    // para quaternion unitário wxyz.
+    final m00 = rx, m01 = ux, m02 = bx;
+    final m10 = ry, m11 = uy, m12 = by;
+    final m20 = rz, m21 = uz, m22 = bz;
+    final trace = m00 + m11 + m22;
+    double qw, qx, qy, qz;
+    if (trace > 0.0) {
+      final s = 2.0 * math.sqrt(trace + 1.0);
+      qw = 0.25 * s;
+      qx = (m21 - m12) / s;
+      qy = (m02 - m20) / s;
+      qz = (m10 - m01) / s;
+    } else if (m00 > m11 && m00 > m22) {
+      final s = 2.0 * math.sqrt(1.0 + m00 - m11 - m22);
+      qw = (m21 - m12) / s;
+      qx = 0.25 * s;
+      qy = (m01 + m10) / s;
+      qz = (m02 + m20) / s;
+    } else if (m11 > m22) {
+      final s = 2.0 * math.sqrt(1.0 + m11 - m00 - m22);
+      qw = (m02 - m20) / s;
+      qx = (m01 + m10) / s;
+      qy = 0.25 * s;
+      qz = (m12 + m21) / s;
+    } else {
+      final s = 2.0 * math.sqrt(1.0 + m22 - m00 - m11);
+      qw = (m10 - m01) / s;
+      qx = (m02 + m20) / s;
+      qy = (m12 + m21) / s;
+      qz = 0.25 * s;
+    }
+    final norm = math.sqrt(qw * qw + qx * qx + qy * qy + qz * qz);
+    qw /= norm;
+    qx /= norm;
+    qy /= norm;
+    qz /= norm;
 
     final halfRoll = roll * math.pi / 360;
     final rw = math.cos(halfRoll);
-    final rz = -math.sin(halfRoll);
+    final rzRoll = -math.sin(halfRoll);
 
     return SphereOrientation(
-      w: qw * rw - qz * rz,
-      x: qx * rw + qy * rz,
-      y: qy * rw - qx * rz,
-      z: qw * rz + qz * rw,
+      w: qw * rw - qz * rzRoll,
+      x: qx * rw + qy * rzRoll,
+      y: qy * rw - qx * rzRoll,
+      z: qw * rzRoll + qz * rw,
       timestampNanos: 0,
     );
   }

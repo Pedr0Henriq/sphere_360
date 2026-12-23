@@ -85,6 +85,12 @@ internal class SphereReferencePanoramaGenerator {
             radius = if (useCompactLow) 3 else 6,
         )
         val feathered = composeHigh(frames, labels, gains, width, height, lowW, lowH, seamBand = seamBand)
+        val nadirPatch = SphereNadirPatcher.apply(
+            pixels = feathered.pixels,
+            covered = feathered.covered,
+            width = width,
+            height = height,
+        )
 
         val pdiBitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         pdiBitmap.setPixels(feathered.pixels, 0, width, 0, 0, width, height)
@@ -130,6 +136,8 @@ internal class SphereReferencePanoramaGenerator {
             .put("uncoveredPixelPercent", 100.0 - coverage)
             .put("lowResolution", "${lowW}x${lowH}")
             .put("exposureGains", gains.toList())
+            .put("nadirPatchApplied", nadirPatch.applied)
+            .put("nadirPatchDegrees", nadirPatch.patchDegrees)
             .put("gpano", true)
             .put("warnings", listOf("DpSeamFinder COLOR_GRAD exato do OpenCV não está incluído; labels usam ICM determinístico compatível com a especificação de referência."))
             .put("pose_refinement", poseReport(poseResult, refinementMode, frames.size))
@@ -205,8 +213,8 @@ internal class SphereReferencePanoramaGenerator {
         val valid = BooleanArray(width * height)
         val score = FloatArray(width * height) { -1f }
         val q = frame.quaternion.conjugate()
-        val lonCos = DoubleArray(width) { cos(2.0 * PI * (it + .5) / width - PI) }
-        val lonSin = DoubleArray(width) { sin(2.0 * PI * (it + .5) / width - PI) }
+        val lonCos = DoubleArray(width) { cos(PI - 2.0 * PI * (it + .5) / width) }
+        val lonSin = DoubleArray(width) { sin(PI - 2.0 * PI * (it + .5) / width) }
         for (y in 0 until height) {
             val lat = PI / 2 - PI * (y + .5) / height
             val cl = cos(lat)
@@ -520,10 +528,12 @@ internal class SphereReferencePanoramaGenerator {
                 val values = ArrayList<Double>()
                 for (p in first.pixels.indices step 7) {
                     if (!first.valid[p] || !second.valid[p]) continue
-                    val a = luminance(first.pixels[p]).coerceAtLeast(1.0)
-                    val b = luminance(second.pixels[p]).coerceAtLeast(1.0)
-                    if (a in 30.0..210.0 && b in 30.0..210.0) {
-                        values += kotlin.math.ln(a / b)
+                    val aSrgb = luminance(first.pixels[p])
+                    val bSrgb = luminance(second.pixels[p])
+                    if (aSrgb in 25.0..225.0 && bSrgb in 25.0..225.0) {
+                        val aLin = linearLuminance(first.pixels[p]).coerceAtLeast(1e-5)
+                        val bLin = linearLuminance(second.pixels[p]).coerceAtLeast(1e-5)
+                        values += kotlin.math.ln(aLin / bLin)
                     }
                 }
                 if (values.size >= 32) {
@@ -630,8 +640,8 @@ internal class SphereReferencePanoramaGenerator {
         val covered = BooleanArray(width * height)
         val secondary = if (seamBand != null) IntArray(width * height) else null
         val secondaryValid = if (seamBand != null) BooleanArray(width * height) else null
-        val lonCos = DoubleArray(width) { cos(2.0 * PI * (it + .5) / width - PI) }
-        val lonSin = DoubleArray(width) { sin(2.0 * PI * (it + .5) / width - PI) }
+        val lonCos = DoubleArray(width) { cos(PI - 2.0 * PI * (it + .5) / width) }
+        val lonSin = DoubleArray(width) { sin(PI - 2.0 * PI * (it + .5) / width) }
         val latCos = DoubleArray(height) { cos(PI / 2 - PI * (it + .5) / height) }
         val latSin = DoubleArray(height) { sin(PI / 2 - PI * (it + .5) / height) }
 
@@ -691,10 +701,12 @@ internal class SphereReferencePanoramaGenerator {
                     val effectiveW = w * gate
                     if (effectiveW <= 0f) continue
                     val inv = 1f - effectiveW
-                    val r = (((a shr 16) and 0xff) * inv + ((b shr 16) and 0xff) * effectiveW).toInt().coerceIn(0, 255)
-                    val g = (((a shr 8) and 0xff) * inv + ((b shr 8) and 0xff) * effectiveW).toInt().coerceIn(0, 255)
-                    val bl = ((a and 0xff) * inv + (b and 0xff) * effectiveW).toInt().coerceIn(0, 255)
-                    out[p] = (0xff shl 24) or (r shl 16) or (g shl 8) or bl
+                    // Blending em espaço linear (sRGB -> linear -> sRGB) para evitar
+                    // escurecimento artificial e desvios de saturação nas emendas.
+                    val rLin = SRGB_TO_LINEAR[(a shr 16) and 0xff] * inv + SRGB_TO_LINEAR[(b shr 16) and 0xff] * effectiveW
+                    val gLin = SRGB_TO_LINEAR[(a shr 8) and 0xff] * inv + SRGB_TO_LINEAR[(b shr 8) and 0xff] * effectiveW
+                    val bLin = SRGB_TO_LINEAR[a and 0xff] * inv + SRGB_TO_LINEAR[b and 0xff] * effectiveW
+                    out[p] = (0xff shl 24) or (linearToSrgbByte(rLin) shl 16) or (linearToSrgbByte(gLin) shl 8) or linearToSrgbByte(bLin)
                 }
             }
         }
@@ -769,7 +781,18 @@ internal class SphereReferencePanoramaGenerator {
         val bl = ((a and 0xff) * w00 + (b and 0xff) * w10 + (c and 0xff) * w01 + (d and 0xff) * w11).toInt().coerceIn(0, 255)
         return (0xff shl 24) or (r shl 16) or (g shl 8) or bl
     }
-    private fun applyGain(color: Int, gain: Double)=Color.rgb((Color.red(color)*gain).toInt().coerceIn(0,255),(Color.green(color)*gain).toInt().coerceIn(0,255),(Color.blue(color)*gain).toInt().coerceIn(0,255))
+    private fun applyGain(color: Int, gain: Double): Int {
+        if (abs(gain - 1.0) < 1e-4) return color
+        val g = gain.toFloat()
+        val r = linearToSrgbByte(SRGB_TO_LINEAR[(color shr 16) and 0xff] * g)
+        val gr = linearToSrgbByte(SRGB_TO_LINEAR[(color shr 8) and 0xff] * g)
+        val b = linearToSrgbByte(SRGB_TO_LINEAR[color and 0xff] * g)
+        return (0xff shl 24) or (r shl 16) or (gr shl 8) or b
+    }
+    private fun linearLuminance(color: Int): Double =
+        0.2126 * SRGB_TO_LINEAR[(color shr 16) and 0xff] +
+            0.7152 * SRGB_TO_LINEAR[(color shr 8) and 0xff] +
+            0.0722 * SRGB_TO_LINEAR[color and 0xff]
     private fun luminance(color: Int) =
         .299 * ((color shr 16) and 0xff) + .587 * ((color shr 8) and 0xff) + .114 * (color and 0xff)
     private fun colorDistance(a: Int, b: Int): Float {
@@ -787,22 +810,42 @@ internal class SphereReferencePanoramaGenerator {
     ): K {
         val raw = calibration?.optJSONArray("intrinsicCalibration")
         if (raw == null || raw.length() < 4) {
+            // Sensores CMOS têm pixels quadrados (fx == fy). Quando o preview
+            // e o JPEG têm aspect ratios diferentes (ex.: preview 9:16 vs JPEG
+            // 3:4), horizontalFov pode vir recortado enquanto verticalFov (lado
+            // maior em retrato) permanece fiel ao sensor. Usar fy para ambos os
+            // eixos evita distorção anisotrópica entre fotos vizinhas.
+            val fy = bitmap.height / (2 * kotlin.math.tan(Math.toRadians(session.getDouble("verticalFov") / 2)))
+            val fxFromSession = bitmap.width / (2 * kotlin.math.tan(Math.toRadians(session.getDouble("horizontalFov") / 2)))
+            val fx = if (abs(fxFromSession - fy) / max(fy, 1.0) > 0.03) fy else fxFromSession
             return K(
-                bitmap.width / (2 * kotlin.math.tan(Math.toRadians(session.getDouble("horizontalFov") / 2))),
-                bitmap.height / (2 * kotlin.math.tan(Math.toRadians(session.getDouble("verticalFov") / 2))),
+                fx,
+                fy,
                 (bitmap.width - 1) / 2.0,
                 (bitmap.height - 1) / 2.0,
             )
         }
 
-        var referenceWidth = calibration.optInt("jpegWidth", 0)
-        var referenceHeight = calibration.optInt("jpegHeight", 0)
+        // Android Camera2: LENS_INTRINSIC_CALIBRATION (fx, fy, cx, cy) é definido
+        // em pixels de PRE_CORRECTION_ACTIVE_ARRAY_SIZE / ACTIVE_ARRAY_SIZE, e não
+        // na resolução do JPEG de saída (que pode ter binning/crop/downscale).
+        var referenceWidth = 0
+        var referenceHeight = 0
+        val preCorrectionArray = calibration.optJSONArray("preCorrectionActiveArray")
+        if (preCorrectionArray != null && preCorrectionArray.length() >= 4) {
+            referenceWidth = preCorrectionArray.getInt(2) - preCorrectionArray.getInt(0)
+            referenceHeight = preCorrectionArray.getInt(3) - preCorrectionArray.getInt(1)
+        }
         if (referenceWidth <= 0 || referenceHeight <= 0) {
             val activeArray = calibration.optJSONArray("activeArray")
             if (activeArray != null && activeArray.length() >= 4) {
                 referenceWidth = activeArray.getInt(2) - activeArray.getInt(0)
                 referenceHeight = activeArray.getInt(3) - activeArray.getInt(1)
             }
+        }
+        if (referenceWidth <= 0 || referenceHeight <= 0) {
+            referenceWidth = calibration.optInt("jpegWidth", 0)
+            referenceHeight = calibration.optInt("jpegHeight", 0)
         }
         if (referenceWidth <= 0 || referenceHeight <= 0) {
             referenceWidth = bitmap.width
@@ -900,6 +943,23 @@ internal class SphereReferencePanoramaGenerator {
     internal companion object {
         const val MAX_DECODE_LONG_EDGE = 2048
 
+        private val SRGB_TO_LINEAR = FloatArray(256) { i ->
+            val v = i / 255.0
+            (if (v <= 0.04045) v / 12.92 else Math.pow((v + 0.055) / 1.055, 2.4)).toFloat()
+        }
+
+        private const val LINEAR_LUT_SIZE = 4096
+        private val LINEAR_TO_SRGB = IntArray(LINEAR_LUT_SIZE + 1) { i ->
+            val v = i.toDouble() / LINEAR_LUT_SIZE
+            val s = if (v <= 0.0031308) 12.92 * v else 1.055 * Math.pow(v, 1.0 / 2.4) - 0.055
+            (s * 255.0 + 0.5).toInt().coerceIn(0, 255)
+        }
+
+        private fun linearToSrgbByte(linear: Float): Int {
+            val idx = (linear.coerceIn(0f, 1f) * LINEAR_LUT_SIZE + 0.5f).toInt().coerceIn(0, LINEAR_LUT_SIZE)
+            return LINEAR_TO_SRGB[idx]
+        }
+
         /**
          * Solves global per-frame exposure gains across all overlapping pairs
          * (not just against frame 0) so distant rings and opposite directions
@@ -926,7 +986,7 @@ internal class SphereReferencePanoramaGenerator {
                 logGains = next
             }
             val median = logGains.sorted()[count / 2]
-            return DoubleArray(count) { exp(logGains[it] - median).coerceIn(0.90, 1.12) }
+            return DoubleArray(count) { exp(logGains[it] - median).coerceIn(0.75, 1.33) }
         }
     }
 }

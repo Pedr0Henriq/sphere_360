@@ -26,12 +26,14 @@ final class RotationStreamHandler: NSObject, FlutterStreamHandler {
 
     let availableFrames = CMMotionManager.availableAttitudeReferenceFrames()
     let referenceFrame: CMAttitudeReferenceFrame
-    if availableFrames.contains(.xMagneticNorthZVertical) {
-      referenceFrame = .xMagneticNorthZVertical
+    // Prioriza xArbitraryZVertical (giroscópio + gravidade, sem magnetômetro)
+    // para evitar interferência magnética em ambientes internos.
+    if availableFrames.contains(.xArbitraryZVertical) {
+      referenceFrame = .xArbitraryZVertical
     } else if availableFrames.contains(.xArbitraryCorrectedZVertical) {
       referenceFrame = .xArbitraryCorrectedZVertical
     } else {
-      referenceFrame = .xArbitraryZVertical
+      referenceFrame = .xMagneticNorthZVertical
     }
 
     eventSink = events

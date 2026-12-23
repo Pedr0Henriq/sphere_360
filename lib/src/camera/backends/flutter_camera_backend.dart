@@ -4,6 +4,7 @@
 
 import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../models/camera_optics.dart';
 import '../services/camera_optics_service.dart';
@@ -59,6 +60,13 @@ class FlutterCameraBackend implements SphereCameraBackend {
 
     try {
       await controller.initialize();
+      try {
+        // Mantém a orientação EXIF fixa em retrato para coincidir com o
+        // referencial natural fixo do quaternion emitido pelo sensor.
+        await controller.lockCaptureOrientation(DeviceOrientation.portraitUp);
+      } catch (_) {
+        // Alguns dispositivos/emuladores não suportam lockCaptureOrientation.
+      }
       _description = description;
       _controller = controller;
       _exposureLocked = false;

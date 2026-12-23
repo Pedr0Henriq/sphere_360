@@ -53,12 +53,15 @@ internal class SpherePoseRefiner(
         val minMatches: Int = 16,
         val minInliers: Int = 12,
         val ransacThresholdDegrees: Double = 2.0,
-        val maxSensorDeviationDegrees: Double = 6.0,
-        val maxCorrectionDegrees: Double = 5.0,
+        // maxSensorDeviationDegrees limita o desvio relativo por par;
+        // maxCorrectionDegrees limita a correção acumulada ao longo do giro 360°
+        // (drift de giroscópio/magnetômetro pode acumular 15–25° em meia volta).
+        val maxSensorDeviationDegrees: Double = 18.0,
+        val maxCorrectionDegrees: Double = 30.0,
         val minPairCoverageSamples: Int = 10,
         val maxEdgesPerFrame: Int = 5,
-        val iterations: Int = 8,
-        val sensorRegularization: Double = .08,
+        val iterations: Int = 24,
+        val sensorRegularization: Double = .01,
     )
 
     data class Intrinsics(val fx: Double, val fy: Double, val cx: Double, val cy: Double)
@@ -82,16 +85,33 @@ internal class SpherePoseRefiner(
     fun refine(frames: List<InputFrame>, mode: SpherePoseRefinementMode): Result {
         val start = System.nanoTime()
         val original = frames.map { it.quaternion.normalized() }
+        var pairsEvaluated = 0
+        var pairsAccepted = 0
+        var totalMatches = 0
+        var totalInliers = 0
+        var beforeError = 0.0
+        var afterError = 0.0
+        var errorCount = 0
+        var lastReports: List<FrameReport> = original.indices.map { FrameReport(it, 0.0, 0, 0, false) }
         fun fallback(reason: String, status: String = "FALLBACK") = Result(
-            original, 0, 0, 0, 0, null, null,
-            original.indices.map { FrameReport(it, 0.0, 0, 0, false) },
-            (System.nanoTime() - start) / 1_000_000, status, reason,
+            original,
+            pairsEvaluated,
+            pairsAccepted,
+            totalMatches,
+            totalInliers,
+            if (errorCount == 0) null else beforeError / errorCount,
+            if (errorCount == 0) null else afterError / errorCount,
+            lastReports,
+            (System.nanoTime() - start) / 1_000_000,
+            status,
+            reason,
         )
         if (mode == SpherePoseRefinementMode.DISABLED) return fallback("mode_disabled", "DISABLED")
         if (frames.size < 2) return fallback("fewer_than_two_frames")
         if (!OpenCVLoader.initLocal()) return fallback("opencv_native_initialization_failed")
 
         val candidates = overlapCandidates(frames)
+        pairsEvaluated = candidates.size
         if (candidates.isEmpty()) return fallback("no_geometric_overlap_pairs")
         val orb = ORB.create(config.maxFeatures, 1.2f, 8, 31, 0, 2, ORB.HARRIS_SCORE, 31, 20)
         val features = ArrayList<Features>(frames.size)
@@ -99,11 +119,6 @@ internal class SpherePoseRefiner(
             frames.forEach { features += extract(it, orb) }
             val matcher = DescriptorMatcher.create(DescriptorMatcher.BRUTEFORCE_HAMMING)
             val edges = ArrayList<Edge>()
-            var totalMatches = 0
-            var totalInliers = 0
-            var beforeError = 0.0
-            var afterError = 0.0
-            var errorCount = 0
             val observations = ArrayList<Observation>()
             for ((i, j) in candidates) {
                 val matches = match(features[i], features[j], matcher)
@@ -118,6 +133,7 @@ internal class SpherePoseRefiner(
                 if (angle(estimate.rotation, sensorRelative) > Math.toRadians(config.maxSensorDeviationDegrees)) continue
                 if (estimate.inliers.size < config.minInliers) continue
                 edges += Edge(i, j, estimate.rotation, estimate.inliers.size, matches.size)
+                pairsAccepted = edges.size
                 totalInliers += estimate.inliers.size
                 estimate.inliers.forEach { k ->
                     val a = features[i].bearings[matches[k].first]
@@ -139,12 +155,13 @@ internal class SpherePoseRefiner(
                     frames[observation.to],
                 )
             }
-            if (errorCount == 0 || afterError > beforeError * .995) {
-                return fallback("global_reprojection_error_did_not_improve")
-            }
             val reports = refined.indices.map { index ->
                 val correction = Math.toDegrees(angle(refined[index], original[index]))
                 FrameReport(index, correction, edges.filter { it.from == index || it.to == index }.sumOf { it.matches }, edges.filter { it.from == index || it.to == index }.sumOf { it.weight }, correction <= config.maxCorrectionDegrees)
+            }
+            lastReports = reports
+            if (errorCount == 0 || afterError > beforeError * .995) {
+                return fallback("global_reprojection_error_did_not_improve")
             }
             if (reports.any { !it.accepted } || refined.indices.any { index ->
                     angle(refined[index], original[index]) > Math.toRadians(config.maxCorrectionDegrees)
@@ -168,6 +185,9 @@ internal class SpherePoseRefiner(
     // Kept separate so tests can exercise the graph acceptance without images.
     internal fun optimizeForTest(original: List<Quaternion>, edges: List<RelativeConstraint>): List<Quaternion> =
         optimize(original, edges.map { Edge(it.from, it.to, it.rotation, it.weight) })
+
+    internal fun estimateRotationForTest(from: List<Vec>, to: List<Vec>, seed: Int = 7): Pair<Quaternion, Int>? =
+        estimateRotation(from, to, seed)?.let { it.rotation to it.inliers.size }
 
     internal fun angleForTest(a: Quaternion, b: Quaternion): Double = Math.toDegrees(angle(a, b))
 
@@ -253,7 +273,11 @@ internal class SpherePoseRefiner(
         return Estimate(wahba(bestInliers.map { from[it] }, bestInliers.map { to[it] }), bestInliers)
     }
 
-    /** Horn/Davenport power iteration for the proper rotation mapping a→b. */
+    /**
+     * Método exato de Horn/Davenport (Jacobi 4×4 na matriz simétrica N) para a
+     * rotação própria que mapeia `from` → `to`. Converge à precisão de máquina
+     * para qualquer ângulo (inclusive perto de 180°) e FOV estreito.
+     */
     private fun wahba(from: List<Vec>, to: List<Vec>): Quaternion {
         val s = Array(3) { DoubleArray(3) }
         from.indices.forEach { i ->
@@ -263,31 +287,90 @@ internal class SpherePoseRefiner(
             s[2][0] += b.z*a.x; s[2][1] += b.z*a.y; s[2][2] += b.z*a.z
         }
         val tr = s[0][0] + s[1][1] + s[2][2]
-        val n = arrayOf(
-            doubleArrayOf(tr, s[1][2]-s[2][1], s[2][0]-s[0][2], s[0][1]-s[1][0]),
-            doubleArrayOf(s[1][2]-s[2][1], s[0][0]-s[1][1]-s[2][2], s[0][1]+s[1][0], s[0][2]+s[2][0]),
-            doubleArrayOf(s[2][0]-s[0][2], s[0][1]+s[1][0], -s[0][0]+s[1][1]-s[2][2], s[1][2]+s[2][1]),
-            doubleArrayOf(s[0][1]-s[1][0], s[0][2]+s[2][0], s[1][2]+s[2][1], -s[0][0]-s[1][1]+s[2][2]),
+        // Com S = sum(b * a^T), o termo linear de b^T (2 w (v x a)) é 2 w v^T (a x b):
+        // (a x b)_x = s[2][1] - s[1][2], (a x b)_y = s[0][2] - s[2][0], (a x b)_z = s[1][0] - s[0][1].
+        val z0 = s[2][1] - s[1][2]
+        val z1 = s[0][2] - s[2][0]
+        val z2 = s[1][0] - s[0][1]
+        val a = arrayOf(
+            doubleArrayOf(tr, z0, z1, z2),
+            doubleArrayOf(z0, s[0][0] - s[1][1] - s[2][2], s[0][1] + s[1][0], s[0][2] + s[2][0]),
+            doubleArrayOf(z1, s[0][1] + s[1][0], -s[0][0] + s[1][1] - s[2][2], s[1][2] + s[2][1]),
+            doubleArrayOf(z2, s[0][2] + s[2][0], s[1][2] + s[2][1], -s[0][0] - s[1][1] + s[2][2]),
         )
-        var q = doubleArrayOf(1.0, 0.0, 0.0, 0.0)
-        repeat(24) { q = DoubleArray(4) { r -> (0..3).sumOf { c -> n[r][c] * q[c] } }.let { normalize(it) } }
-        return Quaternion(q[0], q[1], q[2], q[3])
+        // Autovetores acumulados em v (inicialmente identidade 4×4).
+        val v = Array(4) { r -> DoubleArray(4) { c -> if (r == c) 1.0 else 0.0 } }
+        repeat(24) {
+            var p = 0; var q = 1
+            var maxOff = kotlin.math.abs(a[0][1])
+            for (i in 0 until 4) {
+                for (j in i + 1 until 4) {
+                    val mag = kotlin.math.abs(a[i][j])
+                    if (mag > maxOff) { maxOff = mag; p = i; q = j }
+                }
+            }
+            if (maxOff < 1e-12) return@repeat
+            val app = a[p][p]; val aqq = a[q][q]; val apq = a[p][q]
+            val tau = (aqq - app) / (2.0 * apq)
+            val t = if (tau >= 0.0) 1.0 / (tau + sqrt(1.0 + tau * tau)) else -1.0 / (-tau + sqrt(1.0 + tau * tau))
+            val c = 1.0 / sqrt(1.0 + t * t)
+            val sn = t * c
+            a[p][p] = app - t * apq
+            a[q][q] = aqq + t * apq
+            a[p][q] = 0.0; a[q][p] = 0.0
+            for (k in 0 until 4) {
+                if (k != p && k != q) {
+                    val akp = a[k][p]; val akq = a[k][q]
+                    a[k][p] = c * akp - sn * akq; a[p][k] = a[k][p]
+                    a[k][q] = sn * akp + c * akq; a[q][k] = a[k][q]
+                }
+                val vkp = v[k][p]; val vkq = v[k][q]
+                v[k][p] = c * vkp - sn * vkq
+                v[k][q] = sn * vkp + c * vkq
+            }
+        }
+        var bestCol = 0
+        for (c in 1 until 4) if (a[c][c] > a[bestCol][bestCol]) bestCol = c
+        return Quaternion(v[0][bestCol], v[1][bestCol], v[2][bestCol], v[3][bestCol]).normalized()
     }
 
     private fun optimize(original: List<Quaternion>, edges: List<Edge>): List<Quaternion> {
+        if (original.isEmpty() || edges.isEmpty()) return original.map { it.normalized() }
+        // Identifica componentes conectados e ancora o nó de menor índice de cada
+        // componente para evitar deriva global (gauge freedom) em subgrafos desconexos.
+        val parent = IntArray(original.size) { it }
+        fun find(x: Int): Int {
+            var r = x
+            while (parent[r] != r) { parent[r] = parent[parent[r]]; r = parent[r] }
+            return r
+        }
+        edges.forEach { e ->
+            val ra = find(e.from); val rb = find(e.to)
+            if (ra != rb) {
+                if (ra < rb) parent[rb] = ra else parent[ra] = rb
+            }
+        }
+        val anchors = BooleanArray(original.size)
+        for (i in original.indices) anchors[find(i)] = true
+
         val q = original.toMutableList()
         repeat(config.iterations) {
             edges.forEach { e ->
                 val targetTo = q[e.from].multiply(e.rotation.conjugate())
                 val alpha = (e.weight / (e.weight + 12.0)).coerceIn(.15, .75)
-                if (e.to != 0) q[e.to] = Quaternion.slerp(q[e.to], targetTo, alpha)
-                if (e.from != 0) {
+                if (!anchors[e.to]) q[e.to] = Quaternion.slerp(q[e.to], targetTo, alpha)
+                if (!anchors[e.from]) {
                     val targetFrom = q[e.to].multiply(e.rotation)
                     q[e.from] = Quaternion.slerp(q[e.from], targetFrom, alpha)
                 }
             }
-            for (i in q.indices) if (i != 0) q[i] = Quaternion.slerp(q[i], original[i], config.sensorRegularization)
-            q[0] = original[0]
+            for (i in q.indices) {
+                if (anchors[i]) {
+                    q[i] = original[i]
+                } else {
+                    q[i] = Quaternion.slerp(q[i], original[i], config.sensorRegularization)
+                }
+            }
         }
         return q.map { it.normalized() }
     }

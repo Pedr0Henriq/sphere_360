@@ -328,4 +328,50 @@ void main() {
     expect(veryNarrow.nominalCoveragePercent!, greaterThanOrEqualTo(98.5));
     expect(sw.elapsedMilliseconds, lessThan(500));
   });
+
+  test('seleciona guided16 em lente ultrawide e anéis sem buraco em lente 56x71', () {
+    final ultrawide = computeCapturePlanInIsolate(
+      const CapturePlanRequest(
+        horizontalFov: 78.0,
+        verticalFov: 96.0,
+        angularToleranceDegrees: 5.0,
+        initialHeading: 0.0,
+        useGuided16: true,
+        mode: SphereCaptureMode.fullSphere,
+      ),
+    );
+    expect(ultrawide, isNotNull);
+    expect(ultrawide!.planId, 'guided16');
+    expect(ultrawide.toGuide().targets.length, 16);
+    expect(ultrawide.nominalCoveragePercent!, greaterThanOrEqualTo(99.0));
+
+    final standardAndroid = computeCapturePlanInIsolate(
+      const CapturePlanRequest(
+        horizontalFov: 56.0,
+        verticalFov: 71.0,
+        angularToleranceDegrees: 5.0,
+        initialHeading: 0.0,
+        useGuided16: true,
+        mode: SphereCaptureMode.fullSphere,
+      ),
+    );
+    expect(standardAndroid, isNotNull);
+    expect(standardAndroid!.toGuide().targets.length, inInclusiveRange(16, 24));
+    expect(standardAndroid.nominalCoveragePercent!, greaterThanOrEqualTo(98.5));
+
+    final narrowLens = computeCapturePlanInIsolate(
+      const CapturePlanRequest(
+        horizontalFov: 50.0,
+        verticalFov: 64.0,
+        angularToleranceDegrees: 5.0,
+        initialHeading: 0.0,
+        useGuided16: true,
+        mode: SphereCaptureMode.fullSphere,
+      ),
+    );
+    expect(narrowLens, isNotNull);
+    expect(narrowLens!.planId, isNot('guided16'));
+    expect(narrowLens.toGuide().targets.length, greaterThan(16));
+    expect(narrowLens.nominalCoveragePercent!, greaterThanOrEqualTo(98.5));
+  });
 }

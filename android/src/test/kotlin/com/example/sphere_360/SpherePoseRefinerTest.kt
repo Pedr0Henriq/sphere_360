@@ -10,6 +10,13 @@ internal class SpherePoseRefinerTest {
     private val identity = SpherePoseRefiner.Quaternion(1.0, 0.0, 0.0, 0.0)
 
     @Test
+    fun defaultConfigAllowsAccumulatedDriftAcrossFullLoop() {
+        val config = SpherePoseRefiner.Config()
+        assertEquals(18.0, config.maxSensorDeviationDegrees, 1e-9)
+        assertEquals(30.0, config.maxCorrectionDegrees, 1e-9)
+    }
+
+    @Test
     fun disabledModePreservesInputQuaternionsAndReportsExplicitStatus() {
         val input = listOf(
             SpherePoseRefiner.InputFrame(java.io.File("missing-a.jpg"), identity, intrinsics()),
@@ -35,6 +42,27 @@ internal class SpherePoseRefinerTest {
         assertTrue(refiner.angleForTest(refined[1], identity) < 2.0)
         assertTrue(refiner.angleForTest(refined[1], perturbed) > 0.0)
         assertEquals(0.0, refiner.angleForTest(refined[0], identity), 1e-9)
+    }
+
+    @Test
+    fun estimateRotationRecoversLargeThirtyDegreeRotationWithFullInliers() {
+        val refiner = SpherePoseRefiner()
+        val expected = axisAngle(0.2, 1.0, -0.1, 30.0)
+        val from = (0 until 24).map { idx ->
+            val u = -0.5 + (idx % 6) * 0.2
+            val v = -0.3 + (idx / 6) * 0.2
+            SpherePoseRefiner.Vec(u, v, -1.0).normalized()
+        }
+        val to = from.map { expected.rotate(it) }
+
+        val estimated = refiner.estimateRotationForTest(from, to)
+        assertTrue(estimated != null, "estimateRotation deveria recuperar rotação de 30°")
+        val (rotation, inliers) = estimated!!
+        assertEquals(from.size, inliers)
+        assertTrue(
+            refiner.angleForTest(rotation, expected) < 0.05,
+            "Erro angular deveria ser < 0.05°, obtido ${refiner.angleForTest(rotation, expected)}",
+        )
     }
 
     @Test
