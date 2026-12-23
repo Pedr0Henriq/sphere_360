@@ -75,7 +75,9 @@ internal class SphereReferencePanoramaGenerator {
         val useCompactLow = frames.size > 20
         val lowW = if (useCompactLow) 512 else 1024
         val lowH = if (useCompactLow) 256 else 512
-        val (labels, gains) = computeSeamLabelsAndGains(frames, lowW, lowH)
+        val lowStage = computeSeamLabelsGainsAndMultiBand(frames, lowW, lowH)
+        val labels = lowStage.labels
+        val gains = lowStage.gains
         val width = 4096
         val height = 2048
         val seamBand = computeSeamBand(
@@ -84,7 +86,23 @@ internal class SphereReferencePanoramaGenerator {
             lowH,
             radius = if (useCompactLow) 3 else 6,
         )
-        val feathered = composeHigh(frames, labels, gains, width, height, lowW, lowH, seamBand = seamBand)
+        val feathered = composeHigh(
+            frames,
+            labels,
+            gains,
+            width,
+            height,
+            lowW,
+            lowH,
+            seamBand = seamBand,
+            multiBandLow = lowStage.multiBandLow,
+        )
+        val microHolesFilled = SphereMultiBandBlender.fillMicroHoles(
+            pixels = feathered.pixels,
+            covered = feathered.covered,
+            width = width,
+            height = height,
+        )
         val nadirPatch = SphereNadirPatcher.apply(
             pixels = feathered.pixels,
             covered = feathered.covered,
@@ -124,18 +142,19 @@ internal class SphereReferencePanoramaGenerator {
         val report = JSONObject()
             .put("method", "codigo_algoritmo_sphere360_reference")
             .put("requestedComposition", requested)
-            .put("executedComposition", "ICM_COLOR_GRAD_APPROX_PLUS_SEAM_FEATHER_4K")
+            .put("executedComposition", "ICM_COLOR_GRAD_PLUS_MULTIBAND_RGB_LINEAR_4K")
             .put("agentSelectedStrategy", agentSelection.selected.id)
             .put("agentReportPath", agentSelection.reportFile.path)
             .put("algorithmSource", "codigo_algoritmo_sphere360/pipeline_panorama_360_kotlin_referencia.py")
-            .put("pdiSource", "overlap_seam_feather_4k")
+            .put("pdiSource", "multiband_laplacian_rgb_4k")
             .put("fallbackUsed", false)
             .put("photosProcessed", frames.size)
             .put("width", width).put("height", height)
             .put("projectedPixelPercent", coverage)
             .put("uncoveredPixelPercent", 100.0 - coverage)
             .put("lowResolution", "${lowW}x${lowH}")
-            .put("exposureGains", gains.toList())
+            .put("exposureGains", gains.map { it.g })
+            .put("microHolesFilled", microHolesFilled)
             .put("nadirPatchApplied", nadirPatch.applied)
             .put("nadirPatchDegrees", nadirPatch.patchDegrees)
             .put("gpano", true)
@@ -152,19 +171,58 @@ internal class SphereReferencePanoramaGenerator {
         )
     }
 
+    data class RgbGain(val r: Double, val g: Double, val b: Double)
+    private data class LowStageResult(
+        val labels: IntArray,
+        val gains: List<RgbGain>,
+        val multiBandLow: Triple<FloatArray, FloatArray, FloatArray>,
+    )
+
     /**
      * Mantém as projeções em baixa resolução isoladas neste escopo para que a
      * memória seja liberada pelo GC antes de alocar o buffer 4K em composeHigh().
+     * Calcula seam labels, ganhos globais por canal RGB em espaço linear e as
+     * bandas de média/baixa frequência via Multi-Band Blending (Burt & Adelson).
      */
-    private fun computeSeamLabelsAndGains(
+    private fun computeSeamLabelsGainsAndMultiBand(
         frames: List<Frame>,
         lowW: Int,
         lowH: Int,
-    ): Pair<IntArray, DoubleArray> {
+    ): LowStageResult {
         val low = frames.map { project(it, lowW, lowH) }
         val labels = seamLabels(low, lowW, lowH)
-        val gains = exposureGains(low, frames.size)
-        return labels to gains
+        val gains = exposureGainsRgb(low, frames.size)
+
+        val blender = SphereMultiBandBlender(lowW, lowH, levels = 4)
+        val n = lowW * lowH
+        val linR = FloatArray(n)
+        val linG = FloatArray(n)
+        val linB = FloatArray(n)
+        val seamW = FloatArray(n)
+        for (i in low.indices) {
+            val proj = low[i]
+            val gain = gains[i]
+            val gr = gain.r.toFloat()
+            val gg = gain.g.toFloat()
+            val gb = gain.b.toFloat()
+            for (p in 0 until n) {
+                if (proj.valid[p]) {
+                    val c = proj.pixels[p]
+                    linR[p] = (SRGB_TO_LINEAR[(c shr 16) and 0xff] * gr).coerceIn(0f, 1f)
+                    linG[p] = (SRGB_TO_LINEAR[(c shr 8) and 0xff] * gg).coerceIn(0f, 1f)
+                    linB[p] = (SRGB_TO_LINEAR[c and 0xff] * gb).coerceIn(0f, 1f)
+                    seamW[p] = if (labels[p] == i) 1f else 0f
+                } else {
+                    linR[p] = 0f
+                    linG[p] = 0f
+                    linB[p] = 0f
+                    seamW[p] = 0f
+                }
+            }
+            blender.feed(linR, linG, linB, proj.valid, seamW)
+        }
+        val multiBandLow = blender.blend()
+        return LowStageResult(labels, gains, multiBandLow)
     }
 
     private fun poseReport(
@@ -519,30 +577,66 @@ internal class SphereReferencePanoramaGenerator {
         return grad
     }
 
-    private fun exposureGains(projected: List<LowProjection>, count: Int): DoubleArray {
-        val pairLogRatios = ArrayList<Triple<Int, Int, Double>>()
+    private fun exposureGainsRgb(projected: List<LowProjection>, count: Int): List<RgbGain> {
+        val lumaPairs = ArrayList<Triple<Int, Int, Double>>()
+        val rPairs = ArrayList<Triple<Int, Int, Double>>()
+        val gPairs = ArrayList<Triple<Int, Int, Double>>()
+        val bPairs = ArrayList<Triple<Int, Int, Double>>()
         for (i in 0 until count) {
             val first = projected[i]
             for (j in i + 1 until count) {
                 val second = projected[j]
-                val values = ArrayList<Double>()
+                val lumaVals = ArrayList<Double>()
+                val rVals = ArrayList<Double>()
+                val gVals = ArrayList<Double>()
+                val bVals = ArrayList<Double>()
                 for (p in first.pixels.indices step 7) {
                     if (!first.valid[p] || !second.valid[p]) continue
-                    val aSrgb = luminance(first.pixels[p])
-                    val bSrgb = luminance(second.pixels[p])
+                    val ca = first.pixels[p]
+                    val cb = second.pixels[p]
+                    val aSrgb = luminance(ca)
+                    val bSrgb = luminance(cb)
                     if (aSrgb in 25.0..225.0 && bSrgb in 25.0..225.0) {
-                        val aLin = linearLuminance(first.pixels[p]).coerceAtLeast(1e-5)
-                        val bLin = linearLuminance(second.pixels[p]).coerceAtLeast(1e-5)
-                        values += kotlin.math.ln(aLin / bLin)
+                        val aLin = linearLuminance(ca).coerceAtLeast(1e-5)
+                        val bLin = linearLuminance(cb).coerceAtLeast(1e-5)
+                        lumaVals += kotlin.math.ln(aLin / bLin)
+                        val ar = SRGB_TO_LINEAR[(ca shr 16) and 0xff].toDouble().coerceAtLeast(1e-4)
+                        val ag = SRGB_TO_LINEAR[(ca shr 8) and 0xff].toDouble().coerceAtLeast(1e-4)
+                        val ab = SRGB_TO_LINEAR[ca and 0xff].toDouble().coerceAtLeast(1e-4)
+                        val br = SRGB_TO_LINEAR[(cb shr 16) and 0xff].toDouble().coerceAtLeast(1e-4)
+                        val bg = SRGB_TO_LINEAR[(cb shr 8) and 0xff].toDouble().coerceAtLeast(1e-4)
+                        val bb = SRGB_TO_LINEAR[cb and 0xff].toDouble().coerceAtLeast(1e-4)
+                        rVals += kotlin.math.ln(ar / br)
+                        gVals += kotlin.math.ln(ag / bg)
+                        bVals += kotlin.math.ln(ab / bb)
                     }
                 }
-                if (values.size >= 32) {
-                    values.sort()
-                    pairLogRatios += Triple(i, j, values[values.size / 2])
+                if (lumaVals.size >= 32) {
+                    val mid = lumaVals.size / 2
+                    lumaVals.sort(); rVals.sort(); gVals.sort(); bVals.sort()
+                    lumaPairs += Triple(i, j, lumaVals[mid])
+                    rPairs += Triple(i, j, rVals[mid])
+                    gPairs += Triple(i, j, gVals[mid])
+                    bPairs += Triple(i, j, bVals[mid])
                 }
             }
         }
-        return solveGlobalExposureGains(count, pairLogRatios)
+        val baseGains = solveGlobalExposureGains(count, lumaPairs)
+        val rGains = solveGlobalExposureGains(count, rPairs)
+        val gGains = solveGlobalExposureGains(count, gPairs)
+        val bGains = solveGlobalExposureGains(count, bPairs)
+        // Regulariza o desvio cromático de cada canal em torno do ganho de
+        // luminância (±14%) para corrigir variações de AWB sem distorcer matizes.
+        return List(count) { i ->
+            val base = baseGains[i]
+            val lo = (base * 0.86).coerceAtLeast(0.75)
+            val hi = (base * 1.14).coerceAtMost(1.33)
+            RgbGain(
+                r = rGains[i].coerceIn(lo, hi),
+                g = gGains[i].coerceIn(lo, hi),
+                b = bGains[i].coerceIn(lo, hi),
+            )
+        }
     }
 
     private data class SeamBand(
@@ -629,12 +723,13 @@ internal class SphereReferencePanoramaGenerator {
     private fun composeHigh(
         frames: List<Frame>,
         labels: IntArray,
-        gains: DoubleArray,
+        gains: List<RgbGain>,
         width: Int,
         height: Int,
         lowW: Int,
         lowH: Int,
         seamBand: SeamBand?,
+        multiBandLow: Triple<FloatArray, FloatArray, FloatArray>? = null,
     ): Composed {
         val out = IntArray(width * height)
         val covered = BooleanArray(width * height)
@@ -740,7 +835,119 @@ internal class SphereReferencePanoramaGenerator {
                 }
             }
         }
+        // Recombinação Multi-Band (Burt & Adelson): preserva 100% da alta
+        // frequência 4K e substitui apenas a iluminação de média/baixa
+        // frequência pelo resultado suave da pirâmide Laplaciana.
+        if (multiBandLow != null) {
+            applyMultiBandLowFrequencyCorrection(
+                pixels = out,
+                covered = covered,
+                width = width,
+                height = height,
+                lowW = lowW,
+                lowH = lowH,
+                multiBandLow = multiBandLow,
+            )
+        }
         return Composed(out, covered)
+    }
+
+    private fun applyMultiBandLowFrequencyCorrection(
+        pixels: IntArray,
+        covered: BooleanArray,
+        width: Int,
+        height: Int,
+        lowW: Int,
+        lowH: Int,
+        multiBandLow: Triple<FloatArray, FloatArray, FloatArray>,
+    ) {
+        val lowCount = lowW * lowH
+        val sumR = FloatArray(lowCount)
+        val sumG = FloatArray(lowCount)
+        val sumB = FloatArray(lowCount)
+        val cnt = IntArray(lowCount)
+        for (y in 0 until height) {
+            val lowRow = min(lowH - 1, y * lowH / height) * lowW
+            val outRow = y * width
+            for (x in 0 until width) {
+                val p = outRow + x
+                if (!covered[p]) continue
+                val lp = lowRow + min(lowW - 1, x * lowW / width)
+                val c = pixels[p]
+                sumR[lp] += SRGB_TO_LINEAR[(c shr 16) and 0xff]
+                sumG[lp] += SRGB_TO_LINEAR[(c shr 8) and 0xff]
+                sumB[lp] += SRGB_TO_LINEAR[c and 0xff]
+                cnt[lp]++
+            }
+        }
+        val (mbR, mbG, mbB) = multiBandLow
+        val deltaR = FloatArray(lowCount)
+        val deltaG = FloatArray(lowCount)
+        val deltaB = FloatArray(lowCount)
+        for (lp in 0 until lowCount) {
+            if (cnt[lp] > 0) {
+                val inv = 1f / cnt[lp]
+                deltaR[lp] = (mbR[lp] - sumR[lp] * inv).coerceIn(-0.25f, 0.25f)
+                deltaG[lp] = (mbG[lp] - sumG[lp] * inv).coerceIn(-0.25f, 0.25f)
+                deltaB[lp] = (mbB[lp] - sumB[lp] * inv).coerceIn(-0.25f, 0.25f)
+            }
+        }
+        // Suaviza o campo de correção em baixa resolução para garantir transição
+        // perfeitamente contínua (wrap horizontal 360°) antes de aplicar em 4K.
+        val smoothR = SphereMultiBandBlender.upsample(
+            SphereMultiBandBlender.downsample(deltaR, lowW, lowH, max(2, lowW / 2), max(2, lowH / 2)),
+            max(2, lowW / 2),
+            max(2, lowH / 2),
+            lowW,
+            lowH,
+        )
+        val smoothG = SphereMultiBandBlender.upsample(
+            SphereMultiBandBlender.downsample(deltaG, lowW, lowH, max(2, lowW / 2), max(2, lowH / 2)),
+            max(2, lowW / 2),
+            max(2, lowH / 2),
+            lowW,
+            lowH,
+        )
+        val smoothB = SphereMultiBandBlender.upsample(
+            SphereMultiBandBlender.downsample(deltaB, lowW, lowH, max(2, lowW / 2), max(2, lowH / 2)),
+            max(2, lowW / 2),
+            max(2, lowH / 2),
+            lowW,
+            lowH,
+        )
+        val scaleX = lowW.toFloat() / width.toFloat()
+        val scaleY = lowH.toFloat() / height.toFloat()
+        for (y in 0 until height) {
+            val fy = ((y + 0.5f) * scaleY - 0.5f).coerceIn(0f, (lowH - 1).toFloat())
+            val y0 = fy.toInt()
+            val y1 = min(lowH - 1, y0 + 1)
+            val wy = fy - y0
+            val row0 = y0 * lowW
+            val row1 = y1 * lowW
+            val outRow = y * width
+            for (x in 0 until width) {
+                val p = outRow + x
+                if (!covered[p]) continue
+                var fx = (x + 0.5f) * scaleX - 0.5f
+                if (fx < 0f) fx += lowW
+                val x0 = fx.toInt() % lowW
+                val x1 = (x0 + 1) % lowW
+                val wx = fx - fx.toInt()
+                val i00 = row0 + x0; val i10 = row0 + x1
+                val i01 = row1 + x0; val i11 = row1 + x1
+                val dR = (smoothR[i00] + (smoothR[i10] - smoothR[i00]) * wx) * (1f - wy) +
+                    (smoothR[i01] + (smoothR[i11] - smoothR[i01]) * wx) * wy
+                val dG = (smoothG[i00] + (smoothG[i10] - smoothG[i00]) * wx) * (1f - wy) +
+                    (smoothG[i01] + (smoothG[i11] - smoothG[i01]) * wx) * wy
+                val dB = (smoothB[i00] + (smoothB[i10] - smoothB[i00]) * wx) * (1f - wy) +
+                    (smoothB[i01] + (smoothB[i11] - smoothB[i01]) * wx) * wy
+                val c = pixels[p]
+                val rOut = linearToSrgbByte(SRGB_TO_LINEAR[(c shr 16) and 0xff] + dR)
+                val gOut = linearToSrgbByte(SRGB_TO_LINEAR[(c shr 8) and 0xff] + dG)
+                val bOut = linearToSrgbByte(SRGB_TO_LINEAR[c and 0xff] + dB)
+                pixels[p] = (0xff shl 24) or (rOut shl 16) or (gOut shl 8) or bOut
+            }
+        }
     }
 
     /** Separable GaussianBlur with periodic X and clamped Y, matching the
@@ -781,12 +988,11 @@ internal class SphereReferencePanoramaGenerator {
         val bl = ((a and 0xff) * w00 + (b and 0xff) * w10 + (c and 0xff) * w01 + (d and 0xff) * w11).toInt().coerceIn(0, 255)
         return (0xff shl 24) or (r shl 16) or (g shl 8) or bl
     }
-    private fun applyGain(color: Int, gain: Double): Int {
-        if (abs(gain - 1.0) < 1e-4) return color
-        val g = gain.toFloat()
-        val r = linearToSrgbByte(SRGB_TO_LINEAR[(color shr 16) and 0xff] * g)
-        val gr = linearToSrgbByte(SRGB_TO_LINEAR[(color shr 8) and 0xff] * g)
-        val b = linearToSrgbByte(SRGB_TO_LINEAR[color and 0xff] * g)
+    private fun applyGain(color: Int, gain: RgbGain): Int {
+        if (abs(gain.r - 1.0) < 1e-4 && abs(gain.g - 1.0) < 1e-4 && abs(gain.b - 1.0) < 1e-4) return color
+        val r = linearToSrgbByte(SRGB_TO_LINEAR[(color shr 16) and 0xff] * gain.r.toFloat())
+        val gr = linearToSrgbByte(SRGB_TO_LINEAR[(color shr 8) and 0xff] * gain.g.toFloat())
+        val b = linearToSrgbByte(SRGB_TO_LINEAR[color and 0xff] * gain.b.toFloat())
         return (0xff shl 24) or (r shl 16) or (gr shl 8) or b
     }
     private fun linearLuminance(color: Int): Double =

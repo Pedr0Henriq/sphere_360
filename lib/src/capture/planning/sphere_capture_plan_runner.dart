@@ -274,12 +274,12 @@ ComputedCapturePlan? computeCapturePlanInIsolate(CapturePlanRequest request) {
       ),
   ];
   final guided16Nominal = validator.validate(guided16Orientations);
-  if (guided16Nominal.coveragePercent >= 99.0) {
+  if (guided16Nominal.coveragePercent >= 99.8) {
     final guided16Robust = validator.validate(
       guided16Orientations,
       orientationPerturbationDegrees: angularToleranceDegrees,
     );
-    if (guided16Robust.coveragePercent >= 97.5) {
+    if (guided16Robust.coveragePercent >= 98.5) {
       return ComputedCapturePlan(
         planId: 'guided16',
         useGuided16: true,
