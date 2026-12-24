@@ -881,35 +881,42 @@ internal class SphereReferencePanoramaGenerator {
             }
         }
         val (mbR, mbG, mbB) = multiBandLow
-        val deltaR = FloatArray(lowCount)
-        val deltaG = FloatArray(lowCount)
-        val deltaB = FloatArray(lowCount)
+        // Correção fotométrica multiplicativa regularizada (Brown & Lowe, 2007):
+        // diferenças de exposição em espaço linear são multiplicativas (I' = g*I),
+        // evitando manchas cinzas lavadas ou pretas em regiões sombreadas.
+        val eps = 0.02f
+        val ratioR = FloatArray(lowCount) { 1f }
+        val ratioG = FloatArray(lowCount) { 1f }
+        val ratioB = FloatArray(lowCount) { 1f }
         for (lp in 0 until lowCount) {
             if (cnt[lp] > 0) {
                 val inv = 1f / cnt[lp]
-                deltaR[lp] = (mbR[lp] - sumR[lp] * inv).coerceIn(-0.25f, 0.25f)
-                deltaG[lp] = (mbG[lp] - sumG[lp] * inv).coerceIn(-0.25f, 0.25f)
-                deltaB[lp] = (mbB[lp] - sumB[lp] * inv).coerceIn(-0.25f, 0.25f)
+                val curR = sumR[lp] * inv
+                val curG = sumG[lp] * inv
+                val curB = sumB[lp] * inv
+                ratioR[lp] = ((mbR[lp] + eps) / (curR + eps)).coerceIn(0.75f, 1.33f)
+                ratioG[lp] = ((mbG[lp] + eps) / (curG + eps)).coerceIn(0.75f, 1.33f)
+                ratioB[lp] = ((mbB[lp] + eps) / (curB + eps)).coerceIn(0.75f, 1.33f)
             }
         }
-        // Suaviza o campo de correção em baixa resolução para garantir transição
-        // perfeitamente contínua (wrap horizontal 360°) antes de aplicar em 4K.
+        // Suaviza o campo de ganho multiplicativo em baixa resolução para garantir
+        // transição contínua (wrap horizontal 360°) antes de aplicar em 4K.
         val smoothR = SphereMultiBandBlender.upsample(
-            SphereMultiBandBlender.downsample(deltaR, lowW, lowH, max(2, lowW / 2), max(2, lowH / 2)),
+            SphereMultiBandBlender.downsample(ratioR, lowW, lowH, max(2, lowW / 2), max(2, lowH / 2)),
             max(2, lowW / 2),
             max(2, lowH / 2),
             lowW,
             lowH,
         )
         val smoothG = SphereMultiBandBlender.upsample(
-            SphereMultiBandBlender.downsample(deltaG, lowW, lowH, max(2, lowW / 2), max(2, lowH / 2)),
+            SphereMultiBandBlender.downsample(ratioG, lowW, lowH, max(2, lowW / 2), max(2, lowH / 2)),
             max(2, lowW / 2),
             max(2, lowH / 2),
             lowW,
             lowH,
         )
         val smoothB = SphereMultiBandBlender.upsample(
-            SphereMultiBandBlender.downsample(deltaB, lowW, lowH, max(2, lowW / 2), max(2, lowH / 2)),
+            SphereMultiBandBlender.downsample(ratioB, lowW, lowH, max(2, lowW / 2), max(2, lowH / 2)),
             max(2, lowW / 2),
             max(2, lowH / 2),
             lowW,
@@ -935,16 +942,16 @@ internal class SphereReferencePanoramaGenerator {
                 val wx = fx - fx.toInt()
                 val i00 = row0 + x0; val i10 = row0 + x1
                 val i01 = row1 + x0; val i11 = row1 + x1
-                val dR = (smoothR[i00] + (smoothR[i10] - smoothR[i00]) * wx) * (1f - wy) +
+                val gR = (smoothR[i00] + (smoothR[i10] - smoothR[i00]) * wx) * (1f - wy) +
                     (smoothR[i01] + (smoothR[i11] - smoothR[i01]) * wx) * wy
-                val dG = (smoothG[i00] + (smoothG[i10] - smoothG[i00]) * wx) * (1f - wy) +
+                val gG = (smoothG[i00] + (smoothG[i10] - smoothG[i00]) * wx) * (1f - wy) +
                     (smoothG[i01] + (smoothG[i11] - smoothG[i01]) * wx) * wy
-                val dB = (smoothB[i00] + (smoothB[i10] - smoothB[i00]) * wx) * (1f - wy) +
+                val gB = (smoothB[i00] + (smoothB[i10] - smoothB[i00]) * wx) * (1f - wy) +
                     (smoothB[i01] + (smoothB[i11] - smoothB[i01]) * wx) * wy
                 val c = pixels[p]
-                val rOut = linearToSrgbByte(SRGB_TO_LINEAR[(c shr 16) and 0xff] + dR)
-                val gOut = linearToSrgbByte(SRGB_TO_LINEAR[(c shr 8) and 0xff] + dG)
-                val bOut = linearToSrgbByte(SRGB_TO_LINEAR[c and 0xff] + dB)
+                val rOut = linearToSrgbByte(SRGB_TO_LINEAR[(c shr 16) and 0xff] * gR)
+                val gOut = linearToSrgbByte(SRGB_TO_LINEAR[(c shr 8) and 0xff] * gG)
+                val bOut = linearToSrgbByte(SRGB_TO_LINEAR[c and 0xff] * gB)
                 pixels[p] = (0xff shl 24) or (rOut shl 16) or (gOut shl 8) or bOut
             }
         }

@@ -79,7 +79,7 @@ internal class SpherePoseRefiner(
         val elapsedMs: Long,
         val status: String,
         val fallbackReason: String?,
-        val strategy: String = "ORB_BRUTEFORCE_HAMMING_RATIO_RANSAC_ROTATION_GAUSS_SEIDEL",
+        val strategy: String = "ORB_BRUTEFORCE_HAMMING_RATIO_RANSAC_JACOBI_LM_HUBER_BA",
     )
 
     fun refine(frames: List<InputFrame>, mode: SpherePoseRefinementMode): Result {
@@ -144,7 +144,10 @@ internal class SpherePoseRefiner(
                 }
             }
             if (edges.isEmpty()) return fallback("no_pair_passed_match_inlier_or_sensor_consistency")
-            val refined = optimize(original, edges)
+            // Warm-start por grafo de rotações seguido de Bundle Adjustment global
+            // (Levenberg-Marquardt em so(3) com perda robusta de Huber, Brown & Lowe 2007).
+            val warmStart = optimize(original, edges)
+            val refined = bundleAdjust(original, warmStart, observations)
             observations.forEach { observation ->
                 val relative = refined[observation.to].conjugate().multiply(refined[observation.from])
                 afterError += pixelError(
@@ -186,12 +189,22 @@ internal class SpherePoseRefiner(
     internal fun optimizeForTest(original: List<Quaternion>, edges: List<RelativeConstraint>): List<Quaternion> =
         optimize(original, edges.map { Edge(it.from, it.to, it.rotation, it.weight) })
 
+    internal fun bundleAdjustForTest(
+        original: List<Quaternion>,
+        observations: List<RayObservation>,
+    ): List<Quaternion> = bundleAdjust(
+        original = original,
+        initial = original,
+        observations = observations.map { Observation(it.from, it.to, it.fromBearing, it.toBearing) },
+    )
+
     internal fun estimateRotationForTest(from: List<Vec>, to: List<Vec>, seed: Int = 7): Pair<Quaternion, Int>? =
         estimateRotation(from, to, seed)?.let { it.rotation to it.inliers.size }
 
     internal fun angleForTest(a: Quaternion, b: Quaternion): Double = Math.toDegrees(angle(a, b))
 
     data class RelativeConstraint(val from: Int, val to: Int, val rotation: Quaternion, val weight: Int = 1)
+    internal data class RayObservation(val from: Int, val to: Int, val fromBearing: Vec, val toBearing: Vec)
 
     private data class Features(val bearings: List<Vec>, val descriptors: Mat, val meanLuma: Double) {
         fun release() = descriptors.release()
@@ -373,6 +386,243 @@ internal class SpherePoseRefiner(
             }
         }
         return q.map { it.normalized() }
+    }
+
+    /**
+     * Bundle Adjustment global de rotações em SO(3) (Brown & Lowe, 2007;
+     * Szeliski, 2006): minimiza a soma robusta de Huber sobre o erro de raio
+     * unitário r = R_i a - R_j b com Levenberg-Marquardt e solver exato de
+     * Cholesky, ancorando o menor índice de cada componente conectado.
+     */
+    private fun bundleAdjust(
+        original: List<Quaternion>,
+        initial: List<Quaternion>,
+        observations: List<Observation>,
+        maxIterations: Int = 20,
+        huberDelta: Double = 0.015,
+        gravityPriorWeight: Double = 0.25,
+        yawPriorWeight: Double = 0.02,
+    ): List<Quaternion> {
+        val n = original.size
+        if (n < 2 || observations.isEmpty()) return initial.map { it.normalized() }
+
+        // Identifica componentes conectados pelas observações para ancorar 1 nó por componente.
+        val parent = IntArray(n) { it }
+        fun find(x: Int): Int {
+            var r = x
+            while (parent[r] != r) { parent[r] = parent[parent[r]]; r = parent[r] }
+            return r
+        }
+        val degree = IntArray(n)
+        observations.forEach { obs ->
+            degree[obs.from]++; degree[obs.to]++
+            val ra = find(obs.from); val rb = find(obs.to)
+            if (ra != rb) {
+                if (ra < rb) parent[rb] = ra else parent[ra] = rb
+            }
+        }
+        val anchors = BooleanArray(n)
+        for (i in 0 until n) anchors[find(i)] = true
+
+        // Mapeia cada frame livre para índice 0..(numFree-1) no vetor de estado 3*numFree.
+        val varIdx = IntArray(n) { -1 }
+        var numFree = 0
+        for (i in 0 until n) {
+            if (!anchors[i] && degree[i] > 0) varIdx[i] = numFree++
+        }
+        if (numFree == 0) return initial.map { it.normalized() }
+        val dim = numFree * 3
+
+        fun huberCost(e: Double): Double =
+            if (e <= huberDelta) 0.5 * e * e else huberDelta * (e - 0.5 * huberDelta)
+
+        fun totalCost(poses: List<Quaternion>): Double {
+            var cost = 0.0
+            for (obs in observations) {
+                val u = poses[obs.from].rotate(obs.fromBearing)
+                val v = poses[obs.to].rotate(obs.toBearing)
+                val rx = u.x - v.x; val ry = u.y - v.y; val rz = u.z - v.z
+                cost += huberCost(sqrt(rx * rx + ry * ry + rz * rz))
+            }
+            if (gravityPriorWeight > 0.0 || yawPriorWeight > 0.0) {
+                for (i in 0 until n) {
+                    if (varIdx[i] < 0) continue
+                    val p = logRotation(poses[i].multiply(original[i].conjugate()))
+                    cost += 0.5 * (gravityPriorWeight * (p.x * p.x + p.y * p.y) + yawPriorWeight * p.z * p.z)
+                }
+            }
+            return cost
+        }
+
+        val current = initial.map { it.normalized() }.toMutableList()
+        var currentCost = totalCost(current)
+        var lambda = 1e-3
+
+        val hMat = Array(dim) { DoubleArray(dim) }
+        val gVec = DoubleArray(dim)
+
+        // Adiciona bloco 3x3: A^T * B * w em hMat[rowBase..+2][colBase..+2] onde
+        // skew(a) = [[0, -az, ay], [az, 0, -ax], [-ay, ax, 0]].
+        fun addJtJ(baseR: Int, baseC: Int, a: Vec, b: Vec, w: Double) {
+            // (-skew(a))^T * (-skew(b)) = skew(a)^T * skew(b) = (a.b)I - b*a^T
+            val dot = a.x * b.x + a.y * b.y + a.z * b.z
+            hMat[baseR][baseC] += w * (dot - b.x * a.x)
+            hMat[baseR][baseC + 1] += w * (-b.x * a.y)
+            hMat[baseR][baseC + 2] += w * (-b.x * a.z)
+            hMat[baseR + 1][baseC] += w * (-b.y * a.x)
+            hMat[baseR + 1][baseC + 1] += w * (dot - b.y * a.y)
+            hMat[baseR + 1][baseC + 2] += w * (-b.y * a.z)
+            hMat[baseR + 2][baseC] += w * (-b.z * a.x)
+            hMat[baseR + 2][baseC + 1] += w * (-b.z * a.y)
+            hMat[baseR + 2][baseC + 2] += w * (dot - b.z * a.z)
+        }
+
+        for (iter in 0 until maxIterations) {
+            for (r in 0 until dim) {
+                hMat[r].fill(0.0)
+                gVec[r] = 0.0
+            }
+
+            for (obs in observations) {
+                val vi = varIdx[obs.from]
+                val vj = varIdx[obs.to]
+                if (vi < 0 && vj < 0) continue
+
+                val u = current[obs.from].rotate(obs.fromBearing)
+                val v = current[obs.to].rotate(obs.toBearing)
+                val rx = u.x - v.x; val ry = u.y - v.y; val rz = u.z - v.z
+                val err = sqrt(rx * rx + ry * ry + rz * rz)
+                val w = if (err <= huberDelta) 1.0 else huberDelta / err
+
+                // r = u - v; J_i = -skew(u), J_j = +skew(v)
+                // (-J_i^T r) = (skew(u)^T r) = (r x u); note: skew(u)^T r = -u x r = r x u
+                if (vi >= 0) {
+                    val bi = vi * 3
+                    addJtJ(bi, bi, u, u, w)
+                    // -J_i^T r = +skew(u)^T r = - (u x r) = r x u
+                    gVec[bi] += w * (ry * u.z - rz * u.y)
+                    gVec[bi + 1] += w * (rz * u.x - rx * u.z)
+                    gVec[bi + 2] += w * (rx * u.y - ry * u.x)
+                }
+                if (vj >= 0) {
+                    val bj = vj * 3
+                    addJtJ(bj, bj, v, v, w)
+                    // -J_j^T r = -skew(v)^T r = v x r
+                    gVec[bj] += w * (v.y * rz - v.z * ry)
+                    gVec[bj + 1] += w * (v.z * rx - v.x * rz)
+                    gVec[bj + 2] += w * (v.x * ry - v.y * rx)
+                }
+                if (vi >= 0 && vj >= 0) {
+                    val bi = vi * 3
+                    val bj = vj * 3
+                    // J_i^T J_j = (-skew(u))^T (skew(v)) = -(skew(u)^T skew(v))
+                    addJtJ(bi, bj, u, v, -w)
+                    addJtJ(bj, bi, v, u, -w)
+                }
+            }
+
+            if (gravityPriorWeight > 0.0 || yawPriorWeight > 0.0) {
+                for (i in 0 until n) {
+                    val vi = varIdx[i]
+                    if (vi < 0) continue
+                    val b = vi * 3
+                    val p = logRotation(current[i].multiply(original[i].conjugate()))
+                    // Prior anisotrópico: o acelerômetro mede a gravidade (eixos X/Y
+                    // do mundo = pitch/roll) com alta precisão, evitando que paralaxe
+                    // de paredes próximas entorte verticais; o eixo Z (yaw) permanece
+                    // mais livre para corrigir deriva do giroscópio e fechar o loop 360°.
+                    hMat[b][b] += gravityPriorWeight
+                    hMat[b + 1][b + 1] += gravityPriorWeight
+                    hMat[b + 2][b + 2] += yawPriorWeight
+                    gVec[b] -= gravityPriorWeight * p.x
+                    gVec[b + 1] -= gravityPriorWeight * p.y
+                    gVec[b + 2] -= yawPriorWeight * p.z
+                }
+            }
+
+            var accepted = false
+            var maxStep = 0.0
+            for (trial in 0 until 6) {
+                val damped = Array(dim) { r ->
+                    DoubleArray(dim) { c ->
+                        if (r == c) hMat[r][c] * (1.0 + lambda) + 1e-6 else hMat[r][c]
+                    }
+                }
+                val step = solveCholesky(damped, gVec)
+                if (step == null) {
+                    lambda = min(lambda * 10.0, 1e6)
+                    continue
+                }
+                maxStep = step.maxOfOrNull { kotlin.math.abs(it) } ?: 0.0
+                val candidate = current.toMutableList()
+                for (i in 0 until n) {
+                    val vi = varIdx[i]
+                    if (vi < 0) continue
+                    val b = vi * 3
+                    val delta = expRotation(step[b], step[b + 1], step[b + 2])
+                    candidate[i] = delta.multiply(current[i])
+                }
+                val candCost = totalCost(candidate)
+                if (candCost < currentCost) {
+                    for (i in 0 until n) current[i] = candidate[i]
+                    currentCost = candCost
+                    lambda = max(lambda / 3.0, 1e-7)
+                    accepted = true
+                    break
+                } else {
+                    lambda = min(lambda * 5.0, 1e6)
+                }
+            }
+            if (!accepted || maxStep < 1e-6) break
+        }
+        return current.map { it.normalized() }
+    }
+
+    private fun expRotation(wx: Double, wy: Double, wz: Double): Quaternion {
+        val theta = sqrt(wx * wx + wy * wy + wz * wz)
+        if (theta < 1e-10) return Quaternion(1.0, 0.5 * wx, 0.5 * wy, 0.5 * wz).normalized()
+        val half = 0.5 * theta
+        val s = sin(half) / theta
+        return Quaternion(cos(half), wx * s, wy * s, wz * s).normalized()
+    }
+
+    private fun logRotation(qInput: Quaternion): Vec {
+        val q = if (qInput.w < 0.0) Quaternion(-qInput.w, -qInput.x, -qInput.y, -qInput.z) else qInput
+        val vNorm = sqrt(q.x * q.x + q.y * q.y + q.z * q.z)
+        if (vNorm < 1e-10) return Vec(2.0 * q.x, 2.0 * q.y, 2.0 * q.z)
+        val scale = 2.0 * kotlin.math.atan2(vNorm, q.w) / vNorm
+        return Vec(q.x * scale, q.y * scale, q.z * scale)
+    }
+
+    /** Solver exato via decomposição de Cholesky (L L^T x = b) para matriz SPD. */
+    private fun solveCholesky(a: Array<DoubleArray>, b: DoubleArray): DoubleArray? {
+        val n = b.size
+        val l = Array(n) { DoubleArray(n) }
+        for (i in 0 until n) {
+            for (j in 0..i) {
+                var sum = a[i][j]
+                for (k in 0 until j) sum -= l[i][k] * l[j][k]
+                if (i == j) {
+                    if (sum <= 1e-14 || !sum.isFinite()) return null
+                    l[i][j] = sqrt(sum)
+                } else {
+                    l[i][j] = sum / l[j][j]
+                }
+            }
+        }
+        val y = DoubleArray(n)
+        for (i in 0 until n) {
+            var sum = b[i]
+            for (k in 0 until i) sum -= l[i][k] * y[k]
+            y[i] = sum / l[i][i]
+        }
+        val x = DoubleArray(n)
+        for (i in n - 1 downTo 0) {
+            var sum = y[i]
+            for (k in i + 1 until n) sum -= l[k][i] * x[k]
+            x[i] = sum / l[i][i]
+        }
+        return x
     }
 
     private fun pixelError(a: Vec, b: Vec, rotation: Quaternion, fa: InputFrame, fb: InputFrame): Double =

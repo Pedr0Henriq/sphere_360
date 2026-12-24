@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:share_plus/share_plus.dart';
 import 'package:sphere_360/sphere_360.dart';
 
 import '../bloc/session_gallery_cubit.dart';
@@ -106,6 +107,22 @@ class _SessionGalleryScreenState extends State<SessionGalleryScreen> {
     await _galleryCubit.discard(session.id);
   }
 
+  Future<void> _sharePanorama(String path) async {
+    try {
+      await SharePlus.instance.share(
+        ShareParams(
+          files: [XFile(path, mimeType: 'image/jpeg')],
+          subject: 'Panorama 360°',
+        ),
+      );
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Não foi possível compartilhar: $error')),
+      );
+    }
+  }
+
   Future<void> _deleteSession() async {
     final session = _galleryCubit.state.selectedSession ?? widget.session;
     if (_galleryCubit.state.operation != GalleryOperation.none) return;
@@ -187,6 +204,14 @@ class _SessionGalleryScreenState extends State<SessionGalleryScreen> {
                             ),
                           ),
                         ),
+                ),
+              if (displayedPanorama != null)
+                IconButton(
+                  tooltip: 'Compartilhar panorama',
+                  icon: const Icon(Icons.share_outlined),
+                  onPressed: isBusy
+                      ? null
+                      : () => _sharePanorama(displayedPanorama),
                 ),
               IconButton(
                 tooltip: 'Apagar sessão',
