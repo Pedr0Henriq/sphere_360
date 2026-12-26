@@ -13,6 +13,7 @@ import android.hardware.camera2.CaptureFailure
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.TotalCaptureResult
 import android.media.ImageReader
+import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
@@ -183,6 +184,7 @@ internal class Camera2Controller(
                     )
                     applyExposureLock(this)
                     applyFocusLock(this)
+                    applyPreviewQuality(this)
                     set(
                         CaptureRequest.JPEG_ORIENTATION,
                         sensorOrientation
@@ -208,9 +210,13 @@ internal class Camera2Controller(
                                 CaptureResult.SENSOR_EXPOSURE_TIME
                             )
                             pending.effectiveDistortionCorrectionMode =
-                                captureResult.get(
-                                    CaptureResult.DISTORTION_CORRECTION_MODE
-                                )
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                                    captureResult.get(
+                                        CaptureResult.DISTORTION_CORRECTION_MODE
+                                    )
+                                } else {
+                                    null
+                                }
                             pending.captureCompleted = true
                             val capturedFocusDistance = captureResult.get(
                                 CaptureResult.LENS_FOCUS_DISTANCE

@@ -211,7 +211,13 @@ internal class SpherePoseRefiner(
     }
     private data class Edge(val from: Int, val to: Int, val rotation: Quaternion, val weight: Int, val matches: Int = weight)
     private data class Estimate(val rotation: Quaternion, val inliers: List<Int>)
-    private data class Observation(val from: Int, val to: Int, val fromBearing: Vec, val toBearing: Vec)
+    private data class Observation(
+        val from: Int,
+        val to: Int,
+        val fromBearing: Vec,
+        val toBearing: Vec,
+        val weight: Double = 1.0,
+    )
 
     private fun extract(frame: InputFrame, orb: ORB): Features {
         val bitmap = oriented(frame.path)
@@ -406,7 +412,7 @@ internal class SpherePoseRefiner(
         val n = original.size
         if (n < 2 || observations.isEmpty()) return initial.map { it.normalized() }
 
-        // Identifica componentes conectados pelas observações para ancorar 1 nó por componente.
+        // Identifica componentes conectados pelas observações visuais.
         val parent = IntArray(n) { it }
         fun find(x: Int): Int {
             var r = x
@@ -421,6 +427,27 @@ internal class SpherePoseRefiner(
                 if (ra < rb) parent[rb] = ra else parent[ra] = rb
             }
         }
+
+        // Conecta frames sem textura (ex.: teto liso, degree == 0) ou componentes
+        // desconexos usando fatores relativos fracos do IMU (ΔR_imu = R_j^T R_i),
+        // evitando rasgos geométricos entre frames otimizados e não otimizados.
+        val allObservations = ArrayList<Observation>(observations.size + n * 2)
+        allObservations.addAll(observations)
+        val imuBasis = arrayOf(Vec(0.0, 0.0, -1.0), Vec(0.0, 1.0, 0.0))
+        val imuBridgeWeight = 0.08
+        for (i in 1 until n) {
+            val ra = find(i - 1); val rb = find(i)
+            if (ra != rb) {
+                val rel = original[i].conjugate().multiply(original[i - 1])
+                for (a in imuBasis) {
+                    val b = rel.rotate(a)
+                    allObservations += Observation(i - 1, i, a, b, imuBridgeWeight)
+                }
+                degree[i - 1]++; degree[i]++
+                if (ra < rb) parent[rb] = ra else parent[ra] = rb
+            }
+        }
+
         val anchors = BooleanArray(n)
         for (i in 0 until n) anchors[find(i)] = true
 
@@ -438,11 +465,11 @@ internal class SpherePoseRefiner(
 
         fun totalCost(poses: List<Quaternion>): Double {
             var cost = 0.0
-            for (obs in observations) {
+            for (obs in allObservations) {
                 val u = poses[obs.from].rotate(obs.fromBearing)
                 val v = poses[obs.to].rotate(obs.toBearing)
                 val rx = u.x - v.x; val ry = u.y - v.y; val rz = u.z - v.z
-                cost += huberCost(sqrt(rx * rx + ry * ry + rz * rz))
+                cost += obs.weight * huberCost(sqrt(rx * rx + ry * ry + rz * rz))
             }
             if (gravityPriorWeight > 0.0 || yawPriorWeight > 0.0) {
                 for (i in 0 until n) {
@@ -483,7 +510,7 @@ internal class SpherePoseRefiner(
                 gVec[r] = 0.0
             }
 
-            for (obs in observations) {
+            for (obs in allObservations) {
                 val vi = varIdx[obs.from]
                 val vj = varIdx[obs.to]
                 if (vi < 0 && vj < 0) continue
@@ -492,7 +519,7 @@ internal class SpherePoseRefiner(
                 val v = current[obs.to].rotate(obs.toBearing)
                 val rx = u.x - v.x; val ry = u.y - v.y; val rz = u.z - v.z
                 val err = sqrt(rx * rx + ry * ry + rz * rz)
-                val w = if (err <= huberDelta) 1.0 else huberDelta / err
+                val w = obs.weight * if (err <= huberDelta) 1.0 else huberDelta / err
 
                 // r = u - v; J_i = -skew(u), J_j = +skew(v)
                 // (-J_i^T r) = (skew(u)^T r) = (r x u); note: skew(u)^T r = -u x r = r x u

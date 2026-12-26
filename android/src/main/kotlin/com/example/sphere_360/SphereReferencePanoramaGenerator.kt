@@ -46,13 +46,12 @@ internal class SphereReferencePanoramaGenerator {
             val orientation = raw.optJSONObject("orientation") ?: continue
             val path = resolveFramePath(sessionDirectory, raw.optString("path"))
             if (!path.isFile) continue
-            val bitmap = loadOrientedBitmap(path)
+            val (orientedW, orientedH) = decodeOrientedSize(path)
             val q = Quaternion(
                 orientation.getDouble("w"), orientation.getDouble("x"),
                 orientation.getDouble("y"), orientation.getDouble("z"),
             ).normalized()
-            val k = intrinsics(manifest, calibration, bitmap, path)
-            bitmap.recycle()
+            val k = intrinsics(manifest, calibration, orientedW, orientedH, path)
             frames += Frame(path, q, k)
         }
         require(frames.isNotEmpty()) { "Nenhuma fotografia válida." }
@@ -110,32 +109,11 @@ internal class SphereReferencePanoramaGenerator {
             height = height,
         )
 
-        val pdiBitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        pdiBitmap.setPixels(feathered.pixels, 0, width, 0, 0, width, height)
-        val pdiFile = File(sessionDirectory, "panorama_reference_pdi.jpg")
-        pdiFile.outputStream().use { pdiBitmap.compress(Bitmap.CompressFormat.JPEG, 95, it) }
-        pdiBitmap.recycle()
-
         val finalFile = File(sessionDirectory, "panorama.jpg")
-        val blendFile = File(sessionDirectory, "panorama_blend.jpg")
-        val maxFile = File(sessionDirectory, "panorama_max.jpg")
-        val agentSelection = SpherePostProcessingAgent().select(
-            sessionDirectory = sessionDirectory,
-            finalFile = finalFile,
-            candidates = listOf(
-                SpherePostProcessingAgent.Candidate("REFERENCE_SEAM_FEATHER", pdiFile, feathered.pixels),
-            ),
-            labels = labels,
-            lowWidth = lowW,
-            lowHeight = lowH,
-            covered = feathered.covered,
-            width = width,
-            height = height,
-        )
-        // Os nomes antigos continuam disponíveis para consumidores legados,
-        // mas agora apontam para a versão escolhida pelo agente.
-        finalFile.inputStream().use { input -> blendFile.outputStream().use { input.copyTo(it) } }
-        finalFile.inputStream().use { input -> maxFile.outputStream().use { input.copyTo(it) } }
+        val finalBitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        finalBitmap.setPixels(feathered.pixels, 0, width, 0, 0, width, height)
+        finalFile.outputStream().use { finalBitmap.compress(Bitmap.CompressFormat.JPEG, 95, it) }
+        finalBitmap.recycle()
         writeGpano(finalFile, width, height)
 
         val coverage = feathered.covered.count { it }.toDouble() / (width * height) * 100.0
@@ -143,8 +121,6 @@ internal class SphereReferencePanoramaGenerator {
             .put("method", "codigo_algoritmo_sphere360_reference")
             .put("requestedComposition", requested)
             .put("executedComposition", "ICM_COLOR_GRAD_PLUS_MULTIBAND_RGB_LINEAR_4K")
-            .put("agentSelectedStrategy", agentSelection.selected.id)
-            .put("agentReportPath", agentSelection.reportFile.path)
             .put("algorithmSource", "codigo_algoritmo_sphere360/pipeline_panorama_360_kotlin_referencia.py")
             .put("pdiSource", "multiband_laplacian_rgb_4k")
             .put("fallbackUsed", false)
@@ -162,9 +138,8 @@ internal class SphereReferencePanoramaGenerator {
             .put("pose_refinement", poseReport(poseResult, refinementMode, frames.size))
         val reportFile = File(sessionDirectory, "composition_report.json")
         reportFile.writeText(report.toString(2))
-        File(sessionDirectory, "panorama_report.json").writeText(report.toString(2))
         return mapOf(
-            "path" to finalFile.path, "maxPath" to maxFile.path,
+            "path" to finalFile.path,
             "width" to width, "height" to height,
             "coveragePercent" to coverage, "reportPath" to reportFile.path,
             "warnings" to listOf("DpSeamFinder COLOR_GRAD exato do OpenCV não está incluído; labels usam ICM determinístico compatível com a especificação de referência."),
@@ -806,32 +781,60 @@ internal class SphereReferencePanoramaGenerator {
             }
         }
         // Revalidação igual à referência: labels podem perder pixels nas
-        // bordas após o upsample. Preenche somente com outra fonte válida.
-        for ((i, frame) in frames.withIndex()) {
-            if (covered.all { it }) break
-            val bitmap = loadOrientedBitmap(frame.path)
-            val bitmapW = bitmap.width
-            val bitmapH = bitmap.height
-            val bitmapPixels = IntArray(bitmapW * bitmapH)
-            bitmap.getPixels(bitmapPixels, 0, bitmapW, 0, 0, bitmapW, bitmapH)
-            bitmap.recycle()
-            val q = frame.quaternion.conjugate()
-            val gain = gains[i]
-            for (y in 0 until height) {
-                val cl = latCos[y]
-                val sl = latSin[y]
-                val outRow = y * width
-                for (x in 0 until width) {
-                    val p = outRow + x
-                    if (covered[p]) continue
-                    val local = q.rotate(cl * lonCos[x], cl * lonSin[x], sl)
-                    val depth = -local.z
-                    if (depth <= 1e-4) continue
-                    val u = frame.k.cx + frame.k.fx * local.x / depth
-                    val v = frame.k.cy - frame.k.fy * local.y / depth
-                    if (u < .5 || v < .5 || u >= bitmapW - 1.5 || v >= bitmapH - 1.5) continue
-                    out[p] = applyGain(sample(bitmapPixels, bitmapW, u, v), gain)
-                    covered[p] = true
+        // bordas após o upsample. Só decodifica novamente se houver pixels
+        // com label válido que ficaram descobertos (evita re-decodificar tudo
+        // quando o único trecho descoberto é o nadir).
+        var hasMissedLabeledPixels = false
+        for (y in 0 until height) {
+            val lowRow = min(lowH - 1, y * lowH / height) * lowW
+            val outRow = y * width
+            for (x in 0 until width) {
+                if (!covered[outRow + x] && labels[lowRow + min(lowW - 1, x * lowW / width)] >= 0) {
+                    hasMissedLabeledPixels = true
+                    break
+                }
+            }
+            if (hasMissedLabeledPixels) break
+        }
+        if (hasMissedLabeledPixels) {
+            for ((i, frame) in frames.withIndex()) {
+                var stillMissing = false
+                for (y in 0 until height) {
+                    val lowRow = min(lowH - 1, y * lowH / height) * lowW
+                    val outRow = y * width
+                    for (x in 0 until width) {
+                        if (!covered[outRow + x] && labels[lowRow + min(lowW - 1, x * lowW / width)] >= 0) {
+                            stillMissing = true
+                            break
+                        }
+                    }
+                    if (stillMissing) break
+                }
+                if (!stillMissing) break
+                val bitmap = loadOrientedBitmap(frame.path)
+                val bitmapW = bitmap.width
+                val bitmapH = bitmap.height
+                val bitmapPixels = IntArray(bitmapW * bitmapH)
+                bitmap.getPixels(bitmapPixels, 0, bitmapW, 0, 0, bitmapW, bitmapH)
+                bitmap.recycle()
+                val q = frame.quaternion.conjugate()
+                val gain = gains[i]
+                for (y in 0 until height) {
+                    val cl = latCos[y]
+                    val sl = latSin[y]
+                    val outRow = y * width
+                    for (x in 0 until width) {
+                        val p = outRow + x
+                        if (covered[p]) continue
+                        val local = q.rotate(cl * lonCos[x], cl * lonSin[x], sl)
+                        val depth = -local.z
+                        if (depth <= 1e-4) continue
+                        val u = frame.k.cx + frame.k.fx * local.x / depth
+                        val v = frame.k.cy - frame.k.fy * local.y / depth
+                        if (u < .5 || v < .5 || u >= bitmapW - 1.5 || v >= bitmapH - 1.5) continue
+                        out[p] = applyGain(sample(bitmapPixels, bitmapW, u, v), gain)
+                        covered[p] = true
+                    }
                 }
             }
         }
@@ -1018,7 +1021,8 @@ internal class SphereReferencePanoramaGenerator {
     private fun intrinsics(
         session: JSONObject,
         calibration: JSONObject?,
-        bitmap: Bitmap,
+        imageWidth: Int,
+        imageHeight: Int,
         imageFile: File,
     ): K {
         val raw = calibration?.optJSONArray("intrinsicCalibration")
@@ -1028,14 +1032,14 @@ internal class SphereReferencePanoramaGenerator {
             // 3:4), horizontalFov pode vir recortado enquanto verticalFov (lado
             // maior em retrato) permanece fiel ao sensor. Usar fy para ambos os
             // eixos evita distorção anisotrópica entre fotos vizinhas.
-            val fy = bitmap.height / (2 * kotlin.math.tan(Math.toRadians(session.getDouble("verticalFov") / 2)))
-            val fxFromSession = bitmap.width / (2 * kotlin.math.tan(Math.toRadians(session.getDouble("horizontalFov") / 2)))
+            val fy = imageHeight / (2 * kotlin.math.tan(Math.toRadians(session.getDouble("verticalFov") / 2)))
+            val fxFromSession = imageWidth / (2 * kotlin.math.tan(Math.toRadians(session.getDouble("horizontalFov") / 2)))
             val fx = if (abs(fxFromSession - fy) / max(fy, 1.0) > 0.03) fy else fxFromSession
             return K(
                 fx,
                 fy,
-                (bitmap.width - 1) / 2.0,
-                (bitmap.height - 1) / 2.0,
+                (imageWidth - 1) / 2.0,
+                (imageHeight - 1) / 2.0,
             )
         }
 
@@ -1061,8 +1065,8 @@ internal class SphereReferencePanoramaGenerator {
             referenceHeight = calibration.optInt("jpegHeight", 0)
         }
         if (referenceWidth <= 0 || referenceHeight <= 0) {
-            referenceWidth = bitmap.width
-            referenceHeight = bitmap.height
+            referenceWidth = imageWidth
+            referenceHeight = imageHeight
         }
 
         var fx = raw.getDouble(0)
@@ -1074,7 +1078,7 @@ internal class SphereReferencePanoramaGenerator {
             ExifInterface.TAG_ORIENTATION,
             ExifInterface.ORIENTATION_NORMAL,
         )
-        val rotated = bitmap.width < bitmap.height && referenceWidth > referenceHeight
+        val rotated = imageWidth < imageHeight && referenceWidth > referenceHeight
         if (rotated) {
             val oldFx = fx
             val oldCx = cx
@@ -1100,7 +1104,7 @@ internal class SphereReferencePanoramaGenerator {
         // CameraX may deliver a 16:9 JPEG from a 4:3 active array. Intrinsics
         // describe the full array, while the JPEG has already center-cropped
         // it. Apply that crop to the principal point before scaling to pixels.
-        val imageAspect = bitmap.width.toDouble() / bitmap.height
+        val imageAspect = imageWidth.toDouble() / imageHeight
         val referenceAspect = referenceWidth.toDouble() / referenceHeight
         if (referenceAspect > imageAspect) {
             val croppedWidth = referenceHeight * imageAspect
@@ -1115,9 +1119,36 @@ internal class SphereReferencePanoramaGenerator {
         // Camera intrinsics are expressed in sensor/JPEG pixels. CameraX can
         // return a smaller JPEG than the active array, so scale focal lengths
         // and principal point to the decoded image before projecting it.
-        val scaleX = bitmap.width.toDouble() / referenceWidth
-        val scaleY = bitmap.height.toDouble() / referenceHeight
+        val scaleX = imageWidth.toDouble() / referenceWidth
+        val scaleY = imageHeight.toDouble() / referenceHeight
         return K(fx * scaleX, fy * scaleY, cx * scaleX, cy * scaleY)
+    }
+
+    /** Lê as dimensões finais após inSampleSize + EXIF sem alocar o Bitmap. */
+    private fun decodeOrientedSize(file: File): Pair<Int, Int> {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.path, bounds)
+        require(bounds.outWidth > 0 && bounds.outHeight > 0) {
+            "Não foi possível ler dimensões de ${file.path}"
+        }
+        val longEdge = max(bounds.outWidth, bounds.outHeight)
+        var sampleSize = 1
+        while (longEdge / (sampleSize * 2) >= MAX_DECODE_LONG_EDGE) {
+            sampleSize *= 2
+        }
+        val sampledW = max(1, bounds.outWidth / sampleSize)
+        val sampledH = max(1, bounds.outHeight / sampleSize)
+        val exif = ExifInterface(file.path).getAttributeInt(
+            ExifInterface.TAG_ORIENTATION,
+            ExifInterface.ORIENTATION_NORMAL,
+        )
+        return when (exif) {
+            ExifInterface.ORIENTATION_ROTATE_90,
+            ExifInterface.ORIENTATION_ROTATE_270,
+            ExifInterface.ORIENTATION_TRANSPOSE,
+            ExifInterface.ORIENTATION_TRANSVERSE -> sampledH to sampledW
+            else -> sampledW to sampledH
+        }
     }
     private fun resolveFramePath(dir:File,raw:String):File { val direct=File(raw); if(direct.isFile)return direct; val byName=File(dir,direct.name); if(byName.isFile)return byName; return File(dir,raw) }
     private fun loadOrientedBitmap(file: File): Bitmap {

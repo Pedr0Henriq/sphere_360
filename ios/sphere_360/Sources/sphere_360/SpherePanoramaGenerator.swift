@@ -28,7 +28,7 @@ final class SpherePanoramaGenerator {
   }
   private struct V3 { var x: Double; var y: Double; var z: Double }
   private struct Intrinsics { var fx: Double; var fy: Double; var cx: Double; var cy: Double }
-  private struct Frame { let url: URL; let image: Raster; var q: Quaternion; let k: Intrinsics }
+  private struct Frame { let url: URL; let width: Int; let height: Int; var q: Quaternion; let k: Intrinsics }
   private struct Raster { let width: Int; let height: Int; var rgba: [UInt8] }
   private struct SeamBand { let neighborLabel: [Int]; let neighborWeight: [Float] }
 
@@ -102,9 +102,9 @@ final class SpherePanoramaGenerator {
       let provided = URL(fileURLWithPath: path)
       let file = FileManager.default.fileExists(atPath: provided.path)
         ? provided : sessionDirectory.appendingPathComponent(provided.lastPathComponent)
-      guard let raster = loadRaster(file) else { continue }
-      let k = makeIntrinsics(calibration: calibration, imageURL: file, width: raster.width, height: raster.height, fovH: fovH, fovV: fovV)
-      frames.append(Frame(url: file, image: raster, q: Quaternion(w: w, x: x, y: y, z: z).normalized(), k: k))
+      guard let (wImg, hImg) = imageDimensions(file) else { continue }
+      let k = makeIntrinsics(calibration: calibration, imageURL: file, width: wImg, height: hImg, fovH: fovH, fovV: fovV)
+      frames.append(Frame(url: file, width: wImg, height: hImg, q: Quaternion(w: w, x: x, y: y, z: z).normalized(), k: k))
     }
     guard !frames.isEmpty else { throw failure("Nenhuma fotografia válida com orientação sincronizada.") }
 
@@ -120,98 +120,102 @@ final class SpherePanoramaGenerator {
       "matching_strategy": "not_available_on_ios",
     ]
 
-    let lowW = 1024, lowH = 512
-    var projections: [Projection] = []
-    projections.reserveCapacity(frames.count)
-    for (index, frame) in frames.enumerated() {
-      projections.append(project(frame, width: lowW, height: lowH))
-      progress?("projecting", 0.05 + 0.30 * Double(index + 1) / Double(frames.count))
-    }
+    let lowW = frames.count > 20 ? 512 : 1024
+    let lowH = frames.count > 20 ? 256 : 512
+    let (labels, gains, overlaps): ([Int], [Double], [UInt8]) = {
+      var projections: [Projection] = []
+      projections.reserveCapacity(frames.count)
+      for (index, frame) in frames.enumerated() {
+        autoreleasepool {
+          if let raster = loadRaster(frame.url) {
+            projections.append(project(frame, image: raster, width: lowW, height: lowH))
+          } else {
+            let n = lowW * lowH
+            projections.append(Projection(pixels: [UInt32](repeating: 0, count: n), valid: [UInt8](repeating: 0, count: n), score: [Float](repeating: -1, count: n)))
+          }
+        }
+        progress?("projecting", 0.05 + 0.30 * Double(index + 1) / Double(frames.count))
+      }
+      progress?("optimizing_seams", 0.38)
+      let seamLabelsResult = seamLabels(projections, width: lowW, height: lowH)
+      let exposureGainsResult = exposureGains(projections)
+      var overlapMap = [UInt8](repeating: 0, count: lowW * lowH)
+      for p in seamLabelsResult.indices {
+        var count = 0
+        for projection in projections where projection.valid[p] != 0 { count += 1 }
+        overlapMap[p] = UInt8(min(255, count * 64))
+      }
+      return (seamLabelsResult, exposureGainsResult, overlapMap)
+    }()
 
-    progress?("optimizing_seams", 0.38)
-    let labels = seamLabels(projections, width: lowW, height: lowH)
-    let gains = exposureGains(projections)
-    let seamBand = computeSeamBand(labels: labels, lowW: lowW, lowH: lowH, radius: 6)
+    let seamBand = computeSeamBand(labels: labels, lowW: lowW, lowH: lowH, radius: frames.count > 20 ? 3 : 6)
 
     let width = 4096, height = 2048
     var output = [UInt32](repeating: 0, count: width * height)
     var covered = [UInt8](repeating: 0, count: width * height)
-    var overlaps = [UInt8](repeating: 0, count: lowW * lowH)
-
-    for p in labels.indices {
-      var count = 0
-      for projection in projections where projection.valid[p] != 0 { count += 1 }
-      overlaps[p] = UInt8(min(255, count * 64))
-    }
+    var secondary = [UInt32](repeating: 0, count: width * height)
+    var secondaryValid = [UInt8](repeating: 0, count: width * height)
 
     let lonCos = (0..<width).map { cos(Double.pi - 2.0 * Double.pi * (Double($0) + 0.5) / Double(width)) }
     let lonSin = (0..<width).map { sin(Double.pi - 2.0 * Double.pi * (Double($0) + 0.5) / Double(width)) }
     let latCos = (0..<height).map { cos(Double.pi / 2.0 - Double.pi * (Double($0) + 0.5) / Double(height)) }
     let latSin = (0..<height).map { sin(Double.pi / 2.0 - Double.pi * (Double($0) + 0.5) / Double(height)) }
 
-    let conjugates = frames.map { $0.q.conjugate }
-
-    for y in 0..<height {
-      let ly = min(lowH - 1, y * lowH / height)
-      let lowRow = ly * lowW
-      let outRow = y * width
-      let cl = latCos[y]
-      let sl = latSin[y]
-      for x in 0..<width {
-        let lp = lowRow + min(lowW - 1, x * lowW / width)
-        let label = labels[lp]
-        guard label >= 0, projections[label].valid[lp] != 0 else { continue }
-        let vx = cl * lonCos[x], vy = cl * lonSin[x], vz = sl
-        guard let primary = sampleRay(frames[label], qConj: conjugates[label], vx: vx, vy: vy, vz: vz, gain: gains[label]) else {
-          continue
-        }
-        var finalColor = primary
-        let w = seamBand.neighborWeight[lp]
-        let neighbor = seamBand.neighborLabel[lp]
-        if w > 0, neighbor >= 0, neighbor != label,
-           let secondary = sampleRay(frames[neighbor], qConj: conjugates[neighbor], vx: vx, vy: vy, vz: vz, gain: gains[neighbor]) {
-          // Color-gated feathering: blend matching surfaces smoothly while
-          // suppressing transparency over parallax disagreements (no ghosting).
-          let diff = Float(colorDistance(primary, secondary))
-          let gate = min(1.0, max(0.0, (0.22 - diff) / 0.14))
-          let effectiveW = w * gate
-          if effectiveW > 0 {
-            let inv = 1.0 - effectiveW
-            let rLin = Self.srgbToLinear[Int((primary >> 16) & 255)] * inv + Self.srgbToLinear[Int((secondary >> 16) & 255)] * effectiveW
-            let gLin = Self.srgbToLinear[Int((primary >> 8) & 255)] * inv + Self.srgbToLinear[Int((secondary >> 8) & 255)] * effectiveW
-            let bLin = Self.srgbToLinear[Int(primary & 255)] * inv + Self.srgbToLinear[Int(secondary & 255)] * effectiveW
-            finalColor = (Self.linearToSrgbByte(rLin) << 16) | (Self.linearToSrgbByte(gLin) << 8) | Self.linearToSrgbByte(bLin)
+    // Composição 4K sob demanda: decodifica 1 frame por vez dentro de autoreleasepool
+    // para manter o pico de RAM baixo (~120 MB) e evitar Jetsam kill no iOS.
+    for (i, frame) in frames.enumerated() {
+      autoreleasepool {
+        guard let raster = loadRaster(frame.url) else { return }
+        let qConj = frame.q.conjugate
+        let gain = gains[i]
+        for y in 0..<height {
+          let lowRow = min(lowH - 1, y * lowH / height) * lowW
+          let outRow = y * width
+          let cl = latCos[y]
+          let sl = latSin[y]
+          for x in 0..<width {
+            let lp = lowRow + min(lowW - 1, x * lowW / width)
+            let isPrimary = labels[lp] == i
+            let isSecondary = seamBand.neighborLabel[lp] == i
+            if !isPrimary && !isSecondary { continue }
+            guard let color = sampleRay(frame, image: raster, qConj: qConj, vx: cl * lonCos[x], vy: cl * lonSin[x], vz: sl, gain: gain) else {
+              continue
+            }
+            let p = outRow + x
+            if isPrimary {
+              output[p] = color
+              covered[p] = 255
+            } else {
+              secondary[p] = color
+              secondaryValid[p] = 1
+            }
           }
         }
-        output[outRow + x] = finalColor
-        covered[outRow + x] = 255
       }
-      if y % 64 == 0 { progress?("composing", 0.45 + 0.43 * Double(y) / Double(height)) }
+      progress?("composing", 0.45 + 0.40 * Double(i + 1) / Double(frames.count))
     }
 
-    // Fill only pixels missed by the coarse label map using the best valid source.
+    // Feathering em espaço linear na banda de emenda.
     for y in 0..<height {
-      let ly = min(lowH - 1, y * lowH / height)
-      let lowRow = ly * lowW
+      let lowRow = min(lowH - 1, y * lowH / height) * lowW
       let outRow = y * width
-      let cl = latCos[y]
-      let sl = latSin[y]
       for x in 0..<width {
         let p = outRow + x
-        if covered[p] != 0 { continue }
+        if covered[p] == 0 || secondaryValid[p] == 0 { continue }
         let lp = lowRow + min(lowW - 1, x * lowW / width)
-        var best = -1
-        var bestScore: Float = -1
-        for i in projections.indices where projections[i].valid[lp] != 0 {
-          if projections[i].score[lp] > bestScore {
-            best = i
-            bestScore = projections[i].score[lp]
-          }
-        }
-        if best >= 0,
-           let color = sampleRay(frames[best], qConj: conjugates[best], vx: cl * lonCos[x], vy: cl * lonSin[x], vz: sl, gain: gains[best]) {
-          output[p] = color
-          covered[p] = 255
+        let w = seamBand.neighborWeight[lp]
+        if w <= 0 { continue }
+        let primary = output[p]
+        let sec = secondary[p]
+        let diff = Float(colorDistance(primary, sec))
+        let gate = min(1.0, max(0.0, (0.22 - diff) / 0.14))
+        let effectiveW = w * gate
+        if effectiveW > 0 {
+          let inv = 1.0 - effectiveW
+          let rLin = Self.srgbToLinear[Int((primary >> 16) & 255)] * inv + Self.srgbToLinear[Int((sec >> 16) & 255)] * effectiveW
+          let gLin = Self.srgbToLinear[Int((primary >> 8) & 255)] * inv + Self.srgbToLinear[Int((sec >> 8) & 255)] * effectiveW
+          let bLin = Self.srgbToLinear[Int(primary & 255)] * inv + Self.srgbToLinear[Int(sec & 255)] * effectiveW
+          output[p] = (Self.linearToSrgbByte(rLin) << 16) | (Self.linearToSrgbByte(gLin) << 8) | Self.linearToSrgbByte(bLin)
         }
       }
     }
@@ -220,11 +224,6 @@ final class SpherePanoramaGenerator {
     let jpg = try encodeJPEG(output, width: width, height: height, quality: 0.95)
     let finalURL = sessionDirectory.appendingPathComponent("panorama.jpg")
     try injectGPano(into: jpg, output: finalURL, width: width, height: height)
-    let maxURL = sessionDirectory.appendingPathComponent("panorama_max.jpg")
-    let blendURL = sessionDirectory.appendingPathComponent("panorama_blend.jpg")
-    let finalJPEG = try Data(contentsOf: finalURL)
-    try finalJPEG.write(to: maxURL, options: .atomic)
-    try finalJPEG.write(to: blendURL, options: .atomic)
     try encodeGrayPNG(covered, width: width, height: height).write(to: sessionDirectory.appendingPathComponent("coverage_mask.png"), options: .atomic)
     try encodeGrayPNG(overlaps, width: lowW, height: lowH).write(to: sessionDirectory.appendingPathComponent("overlap_map.png"), options: .atomic)
 
@@ -250,7 +249,7 @@ final class SpherePanoramaGenerator {
     try reportData.write(to: reportURL, options: .atomic)
     progress?("complete", 1.0)
     return [
-      "path": finalURL.path, "maxPath": maxURL.path,
+      "path": finalURL.path,
       "width": width, "height": height,
       "coveragePercent": coverage, "reportPath": reportURL.path, "warnings": warnings,
     ]
@@ -658,6 +657,25 @@ final class SpherePanoramaGenerator {
     return Intrinsics(fx: fx * sx, fy: fy * sy, cx: cx * sx, cy: cy * sy)
   }
 
+  private func imageDimensions(_ url: URL) -> (Int, Int)? {
+    guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+          let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+          let rawW = (props[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue,
+          let rawH = (props[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue,
+          rawW > 0, rawH > 0 else { return nil }
+    let orientation = (props[kCGImagePropertyOrientation] as? NSNumber)?.uint32Value ?? 1
+    let swapped = orientation == 5 || orientation == 6 || orientation == 7 || orientation == 8
+    var w = swapped ? rawH : rawW
+    var h = swapped ? rawW : rawH
+    let longEdge = max(w, h)
+    if longEdge > 2048 {
+      let scale = 2048.0 / Double(longEdge)
+      w = max(1, Int((Double(w) * scale).rounded()))
+      h = max(1, Int((Double(h) * scale).rounded()))
+    }
+    return (w, h)
+  }
+
   private func loadRaster(_ url: URL) -> Raster? {
     autoreleasepool {
       guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
@@ -684,7 +702,7 @@ final class SpherePanoramaGenerator {
     }
   }
 
-  private func project(_ frame: Frame, width: Int, height: Int) -> Projection {
+  private func project(_ frame: Frame, image: Raster, width: Int, height: Int) -> Projection {
     let n = width * height
     var pixels = [UInt32](repeating: 0, count: n)
     var valid = [UInt8](repeating: 0, count: n)
@@ -702,9 +720,9 @@ final class SpherePanoramaGenerator {
         if depth <= 1e-4 { continue }
         let u = frame.k.cx + frame.k.fx * local.x / depth
         let v = frame.k.cy - frame.k.fy * local.y / depth
-        if u < 0.5 || v < 0.5 || u >= Double(frame.image.width) - 1.5 || v >= Double(frame.image.height) - 1.5 { continue }
+        if u < 0.5 || v < 0.5 || u >= Double(image.width) - 1.5 || v >= Double(image.height) - 1.5 { continue }
         let p = rowOffset + x
-        pixels[p] = sampleImage(frame.image, u: u, v: v)
+        pixels[p] = sampleImage(image, u: u, v: v)
         valid[p] = 1
         let nx = abs((u - frame.k.cx) / max(frame.k.cx, 1.0))
         let ny = abs((v - frame.k.cy) / max(frame.k.cy, 1.0))
@@ -714,14 +732,14 @@ final class SpherePanoramaGenerator {
     return Projection(pixels: pixels, valid: valid, score: score)
   }
 
-  private func sampleRay(_ frame: Frame, qConj: Quaternion, vx: Double, vy: Double, vz: Double, gain: Double) -> UInt32? {
+  private func sampleRay(_ frame: Frame, image: Raster, qConj: Quaternion, vx: Double, vy: Double, vz: Double, gain: Double) -> UInt32? {
     let local = qConj.rotate(V3(x: vx, y: vy, z: vz))
     let d = -local.z
     guard d > 1e-4 else { return nil }
     let u = frame.k.cx + frame.k.fx * local.x / d
     let v = frame.k.cy - frame.k.fy * local.y / d
-    guard u >= 0.5, v >= 0.5, u < Double(frame.image.width) - 1.5, v < Double(frame.image.height) - 1.5 else { return nil }
-    return applyGain(sampleImage(frame.image, u: u, v: v), gain)
+    guard u >= 0.5, v >= 0.5, u < Double(image.width) - 1.5, v < Double(image.height) - 1.5 else { return nil }
+    return applyGain(sampleImage(image, u: u, v: v), gain)
   }
 
   private func sampleImage(_ image: Raster, u: Double, v: Double) -> UInt32 {

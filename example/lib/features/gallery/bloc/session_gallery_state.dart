@@ -2,7 +2,7 @@ import 'package:sphere_360/sphere_360.dart';
 
 enum SessionGalleryStatus { loading, ready, refreshing, error }
 
-enum GalleryOperation { none, generating, enhancing, deleting }
+enum GalleryOperation { none, generating, deleting }
 
 class SessionGalleryState {
   const SessionGalleryState({
@@ -11,7 +11,6 @@ class SessionGalleryState {
     this.message,
     this.selectedSession,
     this.operation = GalleryOperation.none,
-    this.showEnhanced = false,
     this.imageRevision = 0,
   });
 
@@ -20,7 +19,6 @@ class SessionGalleryState {
   final String? message;
   final SphereStoredSession? selectedSession;
   final GalleryOperation operation;
-  final bool showEnhanced;
   final int imageRevision;
 
   SessionGalleryState copyWith({
@@ -30,7 +28,6 @@ class SessionGalleryState {
     bool clearMessage = false,
     SphereStoredSession? selectedSession,
     GalleryOperation? operation,
-    bool? showEnhanced,
     int? imageRevision,
   }) => SessionGalleryState(
     status: status ?? this.status,
@@ -38,7 +35,6 @@ class SessionGalleryState {
     message: clearMessage ? null : message ?? this.message,
     selectedSession: selectedSession ?? this.selectedSession,
     operation: operation ?? this.operation,
-    showEnhanced: showEnhanced ?? this.showEnhanced,
     imageRevision: imageRevision ?? this.imageRevision,
   );
 }

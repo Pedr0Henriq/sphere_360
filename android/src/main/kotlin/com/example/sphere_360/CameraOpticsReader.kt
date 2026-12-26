@@ -188,7 +188,7 @@ internal class CameraOpticsReader(context: Context) {
             CameraCharacteristics.LENS_INTRINSIC_CALIBRATION
         )?.map { it.toDouble() } ?: emptyList()
 
-        val distortion = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+        val distortion = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             characteristics.get(CameraCharacteristics.LENS_DISTORTION)
                 ?.map { it.toDouble() }
         } else {
@@ -217,13 +217,13 @@ internal class CameraOpticsReader(context: Context) {
             null
         }
 
-        val lensPoseReference = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+        val lensPoseReference = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             characteristics.get(CameraCharacteristics.LENS_POSE_REFERENCE)
         } else {
             null
         }
 
-        val distortionModes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+        val distortionModes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             characteristics.get(
                 CameraCharacteristics.DISTORTION_CORRECTION_AVAILABLE_MODES
             )?.map { it.toInt() } ?: emptyList()

@@ -12,11 +12,6 @@ import 'features/gallery/presentation/session_gallery_screen.dart';
 import 'features/capture/bloc/capture_launch_cubit.dart';
 import 'features/capture/bloc/capture_launch_state.dart';
 
-const _sphereAiBackendUrl = String.fromEnvironment(
-  'SPHERE_AI_BACKEND_URL',
-  defaultValue: 'http://192.168.88.112:8787/v1/panorama-enhancements',
-);
-
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
 
@@ -391,7 +386,6 @@ class _DemoHomeScreenState extends State<DemoHomeScreen> {
                           )..load(),
                           child: SessionGalleryScreen(
                             session: session,
-                            backendUri: Uri.parse(_sphereAiBackendUrl),
                           ),
                         ),
                       ),

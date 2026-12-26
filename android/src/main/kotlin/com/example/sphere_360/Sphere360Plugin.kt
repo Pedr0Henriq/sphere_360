@@ -173,49 +173,6 @@ class Sphere360Plugin :
                 captureVisualValidation.validate(call, result)
             }
 
-            "resizeJpeg" -> {
-                val sourcePath = call.argument<String>("sourcePath")
-                val targetWidth = call.argument<Int>("width")
-                val targetHeight = call.argument<Int>("height")
-                val quality = (call.argument<Int>("quality") ?: 94).coerceIn(50, 100)
-                if (sourcePath.isNullOrBlank() || targetWidth == null || targetHeight == null ||
-                    targetWidth <= 0 || targetHeight <= 0
-                ) {
-                    result.error(
-                        "INVALID_RESIZE_ARGS",
-                        "Parâmetros inválidos para redimensionamento JPEG.",
-                        null,
-                    )
-                    return
-                }
-                Thread {
-                    try {
-                        val decoded = BitmapFactory.decodeFile(sourcePath)
-                            ?: throw IllegalArgumentException("Não foi possível decodificar $sourcePath.")
-                        val scaled = if (decoded.width == targetWidth && decoded.height == targetHeight) {
-                            decoded
-                        } else {
-                            Bitmap.createScaledBitmap(decoded, targetWidth, targetHeight, true)
-                        }
-                        val out = ByteArrayOutputStream()
-                        try {
-                            scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
-                        } finally {
-                            if (scaled !== decoded) scaled.recycle()
-                            decoded.recycle()
-                        }
-                        val bytes = out.toByteArray()
-                        android.os.Handler(android.os.Looper.getMainLooper()).post {
-                            result.success(bytes)
-                        }
-                    } catch (error: Exception) {
-                        android.os.Handler(android.os.Looper.getMainLooper()).post {
-                            result.error("RESIZE_JPEG_ERROR", error.message, null)
-                        }
-                    }
-                }.start()
-            }
-
             else -> {
                 result.notImplemented()
             }

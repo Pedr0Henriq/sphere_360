@@ -81,35 +81,16 @@ internal class SphereMultiBandBlender(
             gW[l + 1] = downsample(gW[l]!!, sw, sh, dw, dh)
         }
 
-        // Converte cada nível pré-multiplicado para valor normalizado onde válido.
-        for (l in 0 until numLevels) {
-            val r = gR[l]!!
-            val g = gG[l]!!
-            val b = gB[l]!!
-            val v = gV[l]!!
-            for (i in v.indices) {
-                val vi = v[i]
-                if (vi > 1e-4f) {
-                    val inv = 1f / vi
-                    r[i] *= inv
-                    g[i] *= inv
-                    b[i] *= inv
-                } else {
-                    r[i] = 0f
-                    g[i] = 0f
-                    b[i] = 0f
-                }
-            }
-        }
-
-        // Acumula bandas Laplacianas L_l = G_l - Upsample(G_{l+1}) e a banda
-        // base G_{last} ponderadas pela pirâmide Gaussiana da máscara de seam.
+        // Mantém gR/gG/gB pré-multiplicados por gV em todos os níveis para
+        // aplicar Normalized Convolution (Knutsson & Westin, 1993) no upsample:
+        // dividir upsample(gR[l+1]) por upsample(gV[l+1]) elimina o vazamento
+        // de preto (halos artificiais) na fronteira válida de cada foto.
         for (l in 0 until numLevels) {
             val w = widths[l]
             val h = heights[l]
-            val r = gR[l]!!
-            val g = gG[l]!!
-            val b = gB[l]!!
+            val rPre = gR[l]!!
+            val gPre = gG[l]!!
+            val bPre = gB[l]!!
             val v = gV[l]!!
             val mask = gW[l]!!
             val accR = accumR[l]
@@ -118,26 +99,38 @@ internal class SphereMultiBandBlender(
             val accW = accumW[l]
 
             if (l < numLevels - 1) {
-                val upR = upsample(gR[l + 1]!!, widths[l + 1], heights[l + 1], w, h)
-                val upG = upsample(gG[l + 1]!!, widths[l + 1], heights[l + 1], w, h)
-                val upB = upsample(gB[l + 1]!!, widths[l + 1], heights[l + 1], w, h)
+                val upRPre = upsample(gR[l + 1]!!, widths[l + 1], heights[l + 1], w, h)
+                val upGPre = upsample(gG[l + 1]!!, widths[l + 1], heights[l + 1], w, h)
+                val upBPre = upsample(gB[l + 1]!!, widths[l + 1], heights[l + 1], w, h)
+                val upV = upsample(gV[l + 1]!!, widths[l + 1], heights[l + 1], w, h)
                 for (i in mask.indices) {
-                    if (v[i] <= 1e-4f) continue
+                    val vi = v[i]
+                    if (vi <= 1e-4f) continue
                     val wt = mask[i]
                     if (wt <= 1e-6f) continue
-                    accR[i] += (r[i] - upR[i]) * wt
-                    accG[i] += (g[i] - upG[i]) * wt
-                    accB[i] += (b[i] - upB[i]) * wt
+                    val invV = 1f / vi
+                    val curR = rPre[i] * invV
+                    val curG = gPre[i] * invV
+                    val curB = bPre[i] * invV
+                    val uvi = upV[i]
+                    val upR = if (uvi > 1e-4f) upRPre[i] / uvi else curR
+                    val upG = if (uvi > 1e-4f) upGPre[i] / uvi else curG
+                    val upB = if (uvi > 1e-4f) upBPre[i] / uvi else curB
+                    accR[i] += (curR - upR) * wt
+                    accG[i] += (curG - upG) * wt
+                    accB[i] += (curB - upB) * wt
                     accW[i] += wt
                 }
             } else {
                 for (i in mask.indices) {
-                    if (v[i] <= 1e-4f) continue
+                    val vi = v[i]
+                    if (vi <= 1e-4f) continue
                     val wt = mask[i]
                     if (wt <= 1e-6f) continue
-                    accR[i] += r[i] * wt
-                    accG[i] += g[i] * wt
-                    accB[i] += b[i] * wt
+                    val invV = 1f / vi
+                    accR[i] += (rPre[i] * invV) * wt
+                    accG[i] += (gPre[i] * invV) * wt
+                    accB[i] += (bPre[i] * invV) * wt
                     accW[i] += wt
                 }
             }

@@ -37,3 +37,6 @@ sphere_py/
 .venv-sphere360/
 codigo_algoritmo_sphere360/
 *.jpg
+*.jpeg
+*.png
+

@@ -50,9 +50,6 @@ public class Sphere360Plugin: NSObject, FlutterPlugin, FlutterStreamHandler {
       // iOS uses the Flutter camera plugin backend directly; no Android Camera2 lenses.
       result([[String: Any]]())
 
-    case "resizeJpeg":
-      handleResizeJpeg(call: call, result: result)
-
     case "generatePanorama":
       guard let args = call.arguments as? [String: Any],
             let directory = args["sessionDirectory"] as? String,
@@ -97,44 +94,6 @@ public class Sphere360Plugin: NSObject, FlutterPlugin, FlutterStreamHandler {
       result(false)
     @unknown default:
       result(false)
-    }
-  }
-
-  private func handleResizeJpeg(call: FlutterMethodCall, result: @escaping FlutterResult) {
-    guard let args = call.arguments as? [String: Any],
-          let sourcePath = args["sourcePath"] as? String, !sourcePath.isEmpty,
-          let targetWidth = args["width"] as? Int, targetWidth > 0,
-          let targetHeight = args["height"] as? Int, targetHeight > 0 else {
-      result(FlutterError(code: "INVALID_RESIZE_ARGS", message: "Parâmetros inválidos para redimensionamento JPEG.", details: nil))
-      return
-    }
-    let qualityInt = min(100, max(50, (args["quality"] as? Int) ?? 94))
-    let quality = CGFloat(qualityInt) / 100.0
-
-    panoramaQueue.async {
-      guard let sourceImage = UIImage(contentsOfFile: sourcePath) else {
-        DispatchQueue.main.async {
-          result(FlutterError(code: "RESIZE_JPEG_ERROR", message: "Não foi possível decodificar \(sourcePath).", details: nil))
-        }
-        return
-      }
-      let targetSize = CGSize(width: targetWidth, height: targetHeight)
-      let format = UIGraphicsImageRendererFormat()
-      format.scale = 1.0
-      format.opaque = true
-      let renderer = UIGraphicsImageRenderer(size: targetSize, format: format)
-      let scaled = renderer.image { _ in
-        sourceImage.draw(in: CGRect(origin: .zero, size: targetSize))
-      }
-      guard let jpegData = scaled.jpegData(compressionQuality: quality) else {
-        DispatchQueue.main.async {
-          result(FlutterError(code: "RESIZE_JPEG_ERROR", message: "Falha ao codificar JPEG redimensionado.", details: nil))
-        }
-        return
-      }
-      DispatchQueue.main.async {
-        result(FlutterStandardTypedData(bytes: jpegData))
-      }
     }
   }
 }
